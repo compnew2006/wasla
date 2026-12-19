@@ -633,10 +633,17 @@ func (s *BusinessHoursService) MaybeScheduleAwayReply(ctx context.Context, tenan
 	// this check is seen by at least one side, and an
 	// unreadable/corrupt outbox propagates as an error — never
 	// read as "no STOP" and never schedules the reply.
-	if optedOut, err := blastOptedOutConsistent(ctx, s.st, tenantID,
-		blastPhoneFromChatJID(chatJID), chatJID); err != nil {
+	// Round 19 (owner decision 2026-12-19 18:46 Cairo: the Blast
+	// device pause covers ALL away replies): the check is the
+	// watcher's combined predicate — recipient suppression OR the
+	// unresolved/ambiguous-STOP device pause scoped to THIS
+	// device (history-only STOPs included, round 18) — so while
+	// the device is paused no customer gets an away reply from
+	// it, not only the STOP recipient.
+	if suppressed, err := blastWatcherSuppressedConsistent(ctx, s.st, tenantID,
+		blastPhoneFromChatJID(chatJID), chatJID, connID, deviceID); err != nil {
 		return nil, err
-	} else if optedOut {
+	} else if suppressed {
 		return nil, nil
 	}
 	settings, err := s.st.GetBusinessHoursSettings(ctx, tenantID, connID, deviceID)
@@ -740,11 +747,16 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 	// An unreadable/corrupt outbox also cancels (fail-closed, no
 	// send) AND propagates the error so the failure is visible,
 	// never a silent send.
-	if optedOut, err := blastOptedOutConsistent(ctx, s.st, tenantID,
-		blastPhoneFromChatJID(pending.JID), pending.JID); err != nil {
+	// Round 19 (owner decision 2026-12-19 18:46 Cairo): the same
+	// combined predicate as scheduling — recipient suppression OR
+	// the Blast device pause scoped to this device — so a pause
+	// that appeared after scheduling withdraws every pending away
+	// reply from the device at fire time.
+	if suppressed, err := blastWatcherSuppressedConsistent(ctx, s.st, tenantID,
+		blastPhoneFromChatJID(pending.JID), pending.JID, connID, pending.DeviceID); err != nil {
 		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
 		return AwayReplyFailed, err
-	} else if optedOut {
+	} else if suppressed {
 		return s.cancelPending(ctx, tenantID, pendingID)
 	}
 	settings, err := s.st.GetBusinessHoursSettings(ctx, tenantID, connID, pending.DeviceID)
@@ -785,11 +797,34 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
 		return AwayReplyFailed, nil
 	}
-	messageID, err := s.sender.SendAwayReply(ctx, tenantID, connID, pending.DeviceID, pending.JID, text,
+	// Mid-call watcher (round 19, owner decision 2026-12-19 18:46
+	// Cairo): poll the same combined suppression predicate during
+	// the gateway call, exactly like the Blast engine watcher —
+	// a STOP or device pause landing mid-call (incl. ambiguity
+	// appearing over a history-only STOP) cancels the send
+	// context so a context-honoring sender aborts before
+	// dispatch. Honest limit: cancellation is REQUESTED; a
+	// request already dispatched to the gateway cannot be
+	// guaranteed recalled. The pending row is dropped either way
+	// and never retried (the idempotency key also prevents a
+	// double send), so the worst case is that one
+	// already-dispatched reply. A sender that ignores
+	// cancellation and reports success is recorded as sent.
+	sendCtx, cancelSend := context.WithCancel(ctx)
+	watcherDone := make(chan struct{})
+	go s.watchAwayReply(sendCtx, cancelSend, tenantID, connID, pending, watcherDone)
+	messageID, err := s.sender.SendAwayReply(sendCtx, tenantID, connID, pending.DeviceID, pending.JID, text,
 		"away-reply-"+strconv.FormatInt(pending.ID, 10))
+	cancelledMidCall := sendCtx.Err() != nil && ctx.Err() == nil
+	cancelSend()
+	<-watcherDone
 	if err != nil {
-		log.Printf("[business-hours] send failed, dropping pending reply %d: %v", pendingID, err)
 		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
+		if cancelledMidCall {
+			log.Printf("[business-hours] away reply %d cancelled mid-call (STOP/device pause), not retried", pendingID)
+			return AwayReplyCancelled, nil
+		}
+		log.Printf("[business-hours] send failed, dropping pending reply %d: %v", pendingID, err)
 		return AwayReplyFailed, nil
 	}
 	if strings.TrimSpace(messageID) == "" {
@@ -815,6 +850,46 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 		})
 	}
 	return AwayReplySent, nil
+}
+
+// awayReplyPollInterval is how often the mid-call away watcher
+// re-checks suppression during one gateway call (same cadence as
+// the Blast engine watcher).
+const awayReplyPollInterval = 200 * time.Millisecond
+
+// watchAwayReply polls the combined recipient+device-pause
+// suppression predicate during one away gateway call and cancels
+// the send context when it turns true or cannot be proven
+// (fail-closed, like the Blast watcher). It exits when the send
+// context ends (call finished or cancelled). Checks run on a
+// background context so cancelling the send never poisons the
+// read that triggered it.
+func (s *BusinessHoursService) watchAwayReply(sendCtx context.Context, cancel context.CancelFunc,
+	tenantID, connID string, pending *store.PendingAwayReply, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(awayReplyPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-sendCtx.Done():
+			return
+		case <-ticker.C:
+			suppressed, err := blastWatcherSuppressedConsistent(context.Background(), s.st, tenantID,
+				blastPhoneFromChatJID(pending.JID), pending.JID, connID, pending.DeviceID)
+			if err != nil {
+				if sendCtx.Err() == nil {
+					log.Printf("[business-hours] suppression check during away call failed; cancelling reply (fail-closed): %v", err)
+					cancel()
+				}
+				return
+			}
+			if suppressed {
+				log.Printf("[business-hours] away reply %d suppressed during gateway call (STOP/device pause); cancelling", pending.ID)
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 // RearmPendingAwayReplies re-arms every pending row (server start):
