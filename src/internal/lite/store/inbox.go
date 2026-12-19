@@ -234,11 +234,63 @@ type ChatReadState struct {
 
 // MarkChatRead records that the user read the chat: the read seq moves
 // forward only (Lite's MAX(last_read_seq, …)) and the manual-unread
-// flag is cleared.
+// flag is cleared. Round 14 follow-up 2 (Instinct on #279): the
+// clear applies to EVERY linked form's stored row (phone, LID,
+// variant spellings) for this tenant/user/connection/device —
+// clearing from one form zeroes the unread counter for all
+// forms, a manual flag left on a linked row must not keep the
+// chat unread. Each cleared row's seq also advances to at
+// least the read seq.
 func (s *Store) MarkChatRead(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID string, lastReadSeq int64, lastReadAt time.Time) error {
-	chatJID = CanonicalCachedJID(chatJID) // round 14: one stored form
+	canonical := CanonicalCachedJID(chatJID)
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx, `
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		expander, err := loadBlastIdentityExpander(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		want := map[string]bool{}
+		for _, k := range chatMatchKeys(expander, chatJID) {
+			want[k] = true
+		}
+		rows, err := tx.QueryContext(ctx, `
+SELECT chat_jid FROM user_chat_read_states
+WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ?`,
+			tenantID, userID, connectionID, deviceID)
+		if err != nil {
+			return err
+		}
+		var storedForms []string
+		for rows.Next() {
+			var stored string
+			if err := rows.Scan(&stored); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			for _, k := range chatMatchKeys(expander, stored) {
+				if want[k] {
+					storedForms = append(storedForms, stored)
+					break
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		for _, stored := range storedForms {
+			if _, err := tx.ExecContext(ctx, `
+UPDATE user_chat_read_states
+SET last_read_seq = MAX(last_read_seq, ?), last_read_at = ?,
+    manual_unread = 0, updated_at = ?
+WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
+				lastReadSeq, unix(lastReadAt), unix(now),
+				tenantID, userID, connectionID, deviceID, stored); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `
 INSERT INTO user_chat_read_states (connection_id, user_id, device_id, chat_jid, last_read_seq, last_read_at, manual_unread, updated_at, tenant_id)
 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
 ON CONFLICT(connection_id, user_id, device_id, chat_jid) DO UPDATE SET
@@ -246,8 +298,9 @@ ON CONFLICT(connection_id, user_id, device_id, chat_jid) DO UPDATE SET
   last_read_at = excluded.last_read_at,
   manual_unread = 0,
   updated_at = excluded.updated_at`,
-		connectionID, userID, deviceID, chatJID, lastReadSeq, unix(lastReadAt), unix(now), tenantID)
-	return err
+			connectionID, userID, deviceID, canonical, lastReadSeq, unix(lastReadAt), unix(now), tenantID)
+		return err
+	})
 }
 
 // MarkChatUnread flags the chat as manually unread (Lite's

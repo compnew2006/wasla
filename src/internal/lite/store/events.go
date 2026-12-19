@@ -735,16 +735,29 @@ func (s *Store) GetUnreadCounts(ctx context.Context, tenantID string, userID int
 	if err != nil {
 		return nil, err
 	}
+	// Duplicate-copy rule (round 14 follow-up 2, Instinct on
+	// #279): the same message cached under linked phone/LID
+	// forms is ONE message. It counts unread only when EVERY
+	// copy is past the read cursor (min copy seq > cursor) —
+	// if any copy sits at/before the cursor the user has seen
+	// that message, and a later re-cached copy must not revive
+	// it. The rule is a pure function of the copy set (min seq
+	// / min cached_at), never of row scan order. Without a
+	// read row the same all-copies rule applies to the
+	// user-creation threshold.
+	type copyAgg struct {
+		minSeq      int64
+		minCachedAt int64
+	}
 	type refState struct {
 		lastReadSeq int64
 		manual      bool
 		hasRow      bool
-		count       int
-		seenIDs     map[string]bool
+		copies      map[string]*copyAgg
 	}
 	states := make([]*refState, len(refs))
 	for i := range refs {
-		states[i] = &refState{seenIDs: map[string]bool{}}
+		states[i] = &refState{copies: map[string]*copyAgg{}}
 	}
 	// Group refs by connection/device: one read-state scan and
 	// one cached-message scan per device.
@@ -824,16 +837,17 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
 			}
 			for i := range matched {
 				st := states[i]
-				if st.seenIDs[id] {
-					continue // same message under phone+LID forms counts once
+				agg, seen := st.copies[id]
+				if !seen {
+					agg = &copyAgg{minSeq: seq, minCachedAt: cachedAt}
+					st.copies[id] = agg
+					continue
 				}
-				st.seenIDs[id] = true
-				if st.hasRow {
-					if seq > st.lastReadSeq {
-						st.count++
-					}
-				} else if seq > 0 && cachedAt >= userCreated {
-					st.count++
+				if seq < agg.minSeq {
+					agg.minSeq = seq
+				}
+				if cachedAt < agg.minCachedAt {
+					agg.minCachedAt = cachedAt
 				}
 			}
 		}
@@ -844,8 +858,18 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
 		_ = mrows.Close()
 	}
 	for i, ref := range refs {
-		count := states[i].count
-		if states[i].manual && count < 1 {
+		st := states[i]
+		count := 0
+		for _, agg := range st.copies {
+			if st.hasRow {
+				if agg.minSeq > st.lastReadSeq {
+					count++
+				}
+			} else if agg.minSeq > 0 && agg.minCachedAt >= userCreated {
+				count++
+			}
+		}
+		if st.manual && count < 1 {
 			count = 1
 		}
 		out[CachedChatKey(ref)] = count

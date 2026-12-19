@@ -411,8 +411,12 @@ func TestBlastEngineRechecksOptOutBlockedExpiryPlan(t *testing.T) {
 		env := newBlastEnv(t)
 		env.enableBlast(t, 100, 300, 200)
 		campaign := env.create(t, "k1", blastCSV(blastRowFor("966500000001", "Ali")))
-		// checkTenantNotExpired reads the real clock.
+		// Expiry must be past BOTH the real clock
+		// (checkTenantNotExpired) and the fixed tick clock.
 		past := time.Now().Add(-time.Hour)
+		if envPast := env.now.Add(-time.Hour); envPast.Before(past) {
+			past = envPast
+		}
 		tenants := service.NewTenantService(env.st)
 		require.NoError(t, tenants.ExtendExpiry(ctx, env.tenantA.ID, &past))
 		env.svc.RunBlastTick(ctx, env.now)

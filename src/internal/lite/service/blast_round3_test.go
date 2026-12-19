@@ -333,8 +333,14 @@ func TestBlastCanonicalIdentityFormats(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, preview.ValidCount, "linked LID STOP blocks the phone")
 
+	// Consent must postdate the STOP's real receipt time and
+	// not be future-dated against the service clock (the fixed
+	// env.now is in the real past once wall time passes it).
 	env.now = env.now.Add(time.Hour)
-	fresh := env.now.Format(time.RFC3339)
+	if realNow := time.Now().UTC().Add(2 * time.Hour); realNow.After(env.now) {
+		env.now = realNow
+	}
+	fresh := env.now.Add(-30 * time.Minute).Format(time.RFC3339)
 	env.create(t, "canon-1", blastCSV(
 		fmt.Sprintf("966500000002,signup-form,%s,Sara", fresh),
 		blastRowFor("966500000003", "Omar")))
