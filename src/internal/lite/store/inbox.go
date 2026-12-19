@@ -236,6 +236,7 @@ type ChatReadState struct {
 // forward only (Lite's MAX(last_read_seq, …)) and the manual-unread
 // flag is cleared.
 func (s *Store) MarkChatRead(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID string, lastReadSeq int64, lastReadAt time.Time) error {
+	chatJID = CanonicalCachedJID(chatJID) // round 14: one stored form
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO user_chat_read_states (connection_id, user_id, device_id, chat_jid, last_read_seq, last_read_at, manual_unread, updated_at, tenant_id)
@@ -252,6 +253,7 @@ ON CONFLICT(connection_id, user_id, device_id, chat_jid) DO UPDATE SET
 // MarkChatUnread flags the chat as manually unread (Lite's
 // markChatUnreadForUser: manual_unread = 1, seq kept).
 func (s *Store) MarkChatUnread(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID string) error {
+	chatJID = CanonicalCachedJID(chatJID) // round 14: one stored form
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO user_chat_read_states (connection_id, user_id, device_id, chat_jid, last_read_seq, last_read_at, manual_unread, updated_at, tenant_id)
@@ -264,32 +266,85 @@ ON CONFLICT(connection_id, user_id, device_id, chat_jid) DO UPDATE SET
 }
 
 // GetChatReadState returns one user's read state, or ErrNotFound when
-// the chat was never read/unread by them.
+// the chat was never read/unread by them. Round 14: canonical +
+// evidenced-identity matching — a state stored under the linked
+// LID form (or a variant spelling) is this chat's state (max
+// seq, manual-unread OR), scoped to tenant/user/connection/device.
 func (s *Store) GetChatReadState(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID string) (*ChatReadState, error) {
-	var rs ChatReadState
-	var lastReadAt, updated int64
-	var manual int64
-	err := s.db.QueryRowContext(ctx, `
-SELECT connection_id, device_id, chat_jid, last_read_seq, last_read_at, manual_unread, updated_at
-FROM user_chat_read_states
-WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
-		tenantID, userID, connectionID, deviceID, chatJID).Scan(
-		&rs.ConnectionID, &rs.DeviceID, &rs.ChatJID, &rs.LastReadSeq, &lastReadAt, &manual, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	rs.LastReadAt = fromUnix(lastReadAt)
-	rs.ManualUnread = manual != 0
-	rs.UpdatedAt = fromUnix(updated)
-	return &rs, nil
+	want := map[string]bool{}
+	for _, k := range chatMatchKeys(expander, chatJID) {
+		want[k] = true
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT chat_jid, last_read_seq, last_read_at, manual_unread, updated_at
+FROM user_chat_read_states
+WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ?`,
+		tenantID, userID, connectionID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var best *ChatReadState
+	for rows.Next() {
+		var stored string
+		var lastReadSeq, lastReadAt, manual, updated int64
+		if err := rows.Scan(&stored, &lastReadSeq, &lastReadAt, &manual, &updated); err != nil {
+			return nil, err
+		}
+		matched := false
+		for _, k := range chatMatchKeys(expander, stored) {
+			if want[k] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if best == nil {
+			best = &ChatReadState{
+				ConnectionID: connectionID, DeviceID: deviceID,
+				ChatJID: CanonicalCachedJID(chatJID),
+			}
+		}
+		if lastReadSeq > best.LastReadSeq {
+			best.LastReadSeq = lastReadSeq
+		}
+		if manual != 0 {
+			best.ManualUnread = true
+		}
+		if t := fromUnix(lastReadAt); t.After(best.LastReadAt) {
+			best.LastReadAt = t
+		}
+		if t := fromUnix(updated); t.After(best.UpdatedAt) {
+			best.UpdatedAt = t
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if best == nil {
+		return nil, ErrNotFound
+	}
+	return best, nil
 }
 
 // ListChatReadStates returns all of one user's read states for one
-// device (one query for list enrichment).
+// device (one query for list enrichment). Round 14: entries are
+// canonical and identity-expanded — a state stored under the
+// linked LID form also appears under the phone chat form (and
+// vice versa, merged max seq / manual-unread OR), so list
+// enrichment keyed by either chat form finds it. No link without
+// evidence; tenant/user/connection/device scope unchanged.
 func (s *Store) ListChatReadStates(ctx context.Context, tenantID string, userID int64, connectionID, deviceID string) ([]ChatReadState, error) {
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT connection_id, device_id, chat_jid, last_read_seq, last_read_at, manual_unread, updated_at
 FROM user_chat_read_states
@@ -299,20 +354,56 @@ WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ?`,
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := make([]ChatReadState, 0)
+	byChat := map[string]*ChatReadState{}
+	var order []string
+	merge := func(chatJID string, rs ChatReadState) {
+		existing, seen := byChat[chatJID]
+		if !seen {
+			cp := rs
+			cp.ChatJID = chatJID
+			byChat[chatJID] = &cp
+			order = append(order, chatJID)
+			return
+		}
+		if rs.LastReadSeq > existing.LastReadSeq {
+			existing.LastReadSeq = rs.LastReadSeq
+		}
+		if rs.ManualUnread {
+			existing.ManualUnread = true
+		}
+		if rs.LastReadAt.After(existing.LastReadAt) {
+			existing.LastReadAt = rs.LastReadAt
+		}
+		if rs.UpdatedAt.After(existing.UpdatedAt) {
+			existing.UpdatedAt = rs.UpdatedAt
+		}
+	}
 	for rows.Next() {
 		var rs ChatReadState
-		var lastReadAt, updated int64
-		var manual int64
-		if err := rows.Scan(&rs.ConnectionID, &rs.DeviceID, &rs.ChatJID, &rs.LastReadSeq, &lastReadAt, &manual, &updated); err != nil {
+		var lastReadAt, updated, manual int64
+		if err := rows.Scan(&rs.ConnectionID, &rs.DeviceID, &rs.ChatJID,
+			&rs.LastReadSeq, &lastReadAt, &manual, &updated); err != nil {
 			return nil, err
 		}
 		rs.LastReadAt = fromUnix(lastReadAt)
 		rs.ManualUnread = manual != 0
 		rs.UpdatedAt = fromUnix(updated)
-		out = append(out, rs)
+		if key, ok := CanonicalBlastIdentity(rs.ChatJID); ok {
+			for _, k := range expander.expand([]string{key}) {
+				merge(chatFormForIdentityKey(k), rs)
+			}
+		} else {
+			merge(CanonicalCachedJID(rs.ChatJID), rs)
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ChatReadState, 0, len(order))
+	for _, chatJID := range order {
+		out = append(out, *byChat[chatJID])
+	}
+	return out, nil
 }
 
 // --- Preferences (favourite / mute) ---

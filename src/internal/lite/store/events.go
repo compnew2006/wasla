@@ -684,11 +684,43 @@ func CachedChatKey(ref CachedChatRef) string {
 	return ref.ConnectionID + "::" + ref.DeviceID + "::" + ref.ChatJID
 }
 
+// chatMatchKeys returns the keys under which a chat's rows
+// (cached messages, read states) match a chat ref (round 14,
+// Instinct on #277): for a 1:1 chat, every evidenced identity
+// key naming the same person (phone + linked LID, canonical on
+// every side — variant spellings collapse to the same key); for
+// groups/newsletters/other JIDs, the single canonical chat form.
+// No link without evidence: an unlinked LID chat never matches
+// a phone chat.
+func chatMatchKeys(expander *blastIdentityExpander, chatJID string) []string {
+	if key, ok := CanonicalBlastIdentity(chatJID); ok {
+		return expander.expand([]string{key})
+	}
+	return []string{"chat:" + CanonicalCachedJID(chatJID)}
+}
+
+// chatFormForIdentityKey renders an identity key as its
+// canonical chat JID.
+func chatFormForIdentityKey(key string) string {
+	if strings.HasPrefix(key, "lid:") {
+		return strings.TrimPrefix(key, "lid:") + "@lid"
+	}
+	return key + "@s.whatsapp.net"
+}
+
 // GetUnreadCounts returns the exact unread count per chat: unread
 // candidates with seq past the user's read seq (Lite
 // countUnreadScoped). A chat with no read row counts every candidate
 // cached after the user was created; a missing user counts all
 // candidates. A manual-unread flag forces at least 1.
+//
+// Round 14: matching is canonical + evidenced-identity based, the
+// same rules as Blast suppression — a read state or cached
+// message stored under the linked LID form (or any variant
+// spelling) counts for the phone chat and vice versa, scoped to
+// the one tenant/connection/device/user. The device cache is
+// scanned and canonical-filtered in Go because no literal
+// chat_jid predicate can name every stored spelling.
 func (s *Store) GetUnreadCounts(ctx context.Context, tenantID string, userID int64, refs []CachedChatRef) (map[string]int, error) {
 	var userCreated int64
 	err := s.db.QueryRowContext(ctx, `SELECT created_at FROM users WHERE id = ?`, userID).Scan(&userCreated)
@@ -696,37 +728,124 @@ func (s *Store) GetUnreadCounts(ctx context.Context, tenantID string, userID int
 		return nil, err
 	}
 	out := make(map[string]int, len(refs))
-	for _, ref := range refs {
-		var lastReadSeq int64
-		var manual int64
-		hasRow := true
-		err := s.db.QueryRowContext(ctx, `
-SELECT last_read_seq, manual_unread FROM user_chat_read_states
-WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
-			tenantID, userID, ref.ConnectionID, ref.DeviceID, ref.ChatJID).Scan(&lastReadSeq, &manual)
-		if errors.Is(err, sql.ErrNoRows) {
-			hasRow = false
-		} else if err != nil {
-			return nil, err
+	if len(refs) == 0 {
+		return out, nil
+	}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	type refState struct {
+		lastReadSeq int64
+		manual      bool
+		hasRow      bool
+		count       int
+		seenIDs     map[string]bool
+	}
+	states := make([]*refState, len(refs))
+	for i := range refs {
+		states[i] = &refState{seenIDs: map[string]bool{}}
+	}
+	// Group refs by connection/device: one read-state scan and
+	// one cached-message scan per device.
+	type deviceKey struct{ connection, device string }
+	groups := map[deviceKey][]int{}
+	var groupOrder []deviceKey
+	for i, ref := range refs {
+		dk := deviceKey{ref.ConnectionID, ref.DeviceID}
+		if _, seen := groups[dk]; !seen {
+			groupOrder = append(groupOrder, dk)
 		}
-		var count int
-		if hasRow {
-			err = s.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM cached_messages
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?
-  AND is_from_me = 0 AND is_revoked = 0 AND is_unread_candidate = 1 AND seq > ?`,
-				tenantID, ref.ConnectionID, ref.DeviceID, ref.ChatJID, lastReadSeq).Scan(&count)
-		} else {
-			err = s.db.QueryRowContext(ctx, `
-SELECT COUNT(*) FROM cached_messages
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?
-  AND is_from_me = 0 AND is_revoked = 0 AND is_unread_candidate = 1 AND seq > 0 AND cached_at >= ?`,
-				tenantID, ref.ConnectionID, ref.DeviceID, ref.ChatJID, userCreated).Scan(&count)
+		groups[dk] = append(groups[dk], i)
+	}
+	for _, dk := range groupOrder {
+		indices := groups[dk]
+		byKey := map[string][]int{}
+		for _, i := range indices {
+			for _, k := range chatMatchKeys(expander, refs[i].ChatJID) {
+				byKey[k] = append(byKey[k], i)
+			}
 		}
+		// Read states for this user/device, canonical/identity
+		// matched (max seq, manual-unread OR across forms).
+		rrows, err := s.db.QueryContext(ctx, `
+SELECT chat_jid, last_read_seq, manual_unread FROM user_chat_read_states
+WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ?`,
+			tenantID, userID, dk.connection, dk.device)
 		if err != nil {
 			return nil, err
 		}
-		if manual != 0 && count < 1 {
+		for rrows.Next() {
+			var chatJID string
+			var lastReadSeq, manual int64
+			if err := rrows.Scan(&chatJID, &lastReadSeq, &manual); err != nil {
+				_ = rrows.Close()
+				return nil, err
+			}
+			for _, k := range chatMatchKeys(expander, chatJID) {
+				for _, i := range byKey[k] {
+					st := states[i]
+					st.hasRow = true
+					if lastReadSeq > st.lastReadSeq {
+						st.lastReadSeq = lastReadSeq
+					}
+					if manual != 0 {
+						st.manual = true
+					}
+				}
+			}
+		}
+		if err := rrows.Err(); err != nil {
+			_ = rrows.Close()
+			return nil, err
+		}
+		_ = rrows.Close()
+		// Cached unread candidates for this device.
+		mrows, err := s.db.QueryContext(ctx, `
+SELECT id, chat_jid, seq, cached_at FROM cached_messages
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
+  AND is_from_me = 0 AND is_revoked = 0 AND is_unread_candidate = 1`,
+			tenantID, dk.connection, dk.device)
+		if err != nil {
+			return nil, err
+		}
+		for mrows.Next() {
+			var id, chatJID string
+			var seq, cachedAt int64
+			if err := mrows.Scan(&id, &chatJID, &seq, &cachedAt); err != nil {
+				_ = mrows.Close()
+				return nil, err
+			}
+			matched := map[int]bool{}
+			for _, k := range chatMatchKeys(expander, chatJID) {
+				for _, i := range byKey[k] {
+					matched[i] = true
+				}
+			}
+			for i := range matched {
+				st := states[i]
+				if st.seenIDs[id] {
+					continue // same message under phone+LID forms counts once
+				}
+				st.seenIDs[id] = true
+				if st.hasRow {
+					if seq > st.lastReadSeq {
+						st.count++
+					}
+				} else if seq > 0 && cachedAt >= userCreated {
+					st.count++
+				}
+			}
+		}
+		if err := mrows.Err(); err != nil {
+			_ = mrows.Close()
+			return nil, err
+		}
+		_ = mrows.Close()
+	}
+	for i, ref := range refs {
+		count := states[i].count
+		if states[i].manual && count < 1 {
 			count = 1
 		}
 		out[CachedChatKey(ref)] = count
@@ -751,26 +870,92 @@ type LastMessagePreview struct {
 // has text or media — revoked included, flagged (deleted-for-
 // everyone retention: the snippet shows the retained text marked
 // deleted instead of silently falling back to an older message).
-// One batched statement per page, latest by timestamp_ms then seq.
+// Latest by timestamp_ms then seq. Round 14: canonical +
+// evidenced-identity matching like GetUnreadCounts — the newest
+// message stored under the linked LID form (or a variant
+// spelling) is the phone chat's preview and vice versa, scoped
+// to the one tenant/connection/device.
 func (s *Store) GetLastMessagePreviews(ctx context.Context, tenantID string, refs []CachedChatRef) (map[string]LastMessagePreview, error) {
 	out := make(map[string]LastMessagePreview, len(refs))
-	for _, ref := range refs {
-		var text, mediaType string
-		var isRevoked int64
-		var revokedAt sql.NullString
-		err := s.db.QueryRowContext(ctx, `
-SELECT content, media_type, is_revoked, revoked_at FROM cached_messages
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?
-  AND (content != '' OR media_type != '' OR is_revoked = 1)
-ORDER BY timestamp_ms DESC, seq DESC LIMIT 1`,
-			tenantID, ref.ConnectionID, ref.DeviceID, ref.ChatJID).Scan(&text, &mediaType, &isRevoked, &revokedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+	if len(refs) == 0 {
+		return out, nil
+	}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	type best struct {
+		preview     LastMessagePreview
+		timestampMs int64
+		seq         int64
+		found       bool
+	}
+	bests := make([]best, len(refs))
+	type deviceKey struct{ connection, device string }
+	groups := map[deviceKey][]int{}
+	var groupOrder []deviceKey
+	for i, ref := range refs {
+		dk := deviceKey{ref.ConnectionID, ref.DeviceID}
+		if _, seen := groups[dk]; !seen {
+			groupOrder = append(groupOrder, dk)
 		}
+		groups[dk] = append(groups[dk], i)
+	}
+	for _, dk := range groupOrder {
+		byKey := map[string][]int{}
+		for _, i := range groups[dk] {
+			for _, k := range chatMatchKeys(expander, refs[i].ChatJID) {
+				byKey[k] = append(byKey[k], i)
+			}
+		}
+		rows, err := s.db.QueryContext(ctx, `
+SELECT chat_jid, content, media_type, is_revoked, revoked_at, timestamp_ms, seq
+FROM cached_messages
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
+  AND (content != '' OR media_type != '' OR is_revoked = 1)`,
+			tenantID, dk.connection, dk.device)
 		if err != nil {
 			return nil, err
 		}
-		out[CachedChatKey(ref)] = LastMessagePreview{Text: text, MediaType: mediaType, IsRevoked: isRevoked != 0, RevokedAt: revokedAt.String}
+		for rows.Next() {
+			var chatJID, text, mediaType string
+			var isRevoked, timestampMs, seq int64
+			var revokedAt sql.NullString
+			if err := rows.Scan(&chatJID, &text, &mediaType, &isRevoked, &revokedAt, &timestampMs, &seq); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			matched := map[int]bool{}
+			for _, k := range chatMatchKeys(expander, chatJID) {
+				for _, i := range byKey[k] {
+					matched[i] = true
+				}
+			}
+			for i := range matched {
+				b := &bests[i]
+				if b.found && (timestampMs < b.timestampMs ||
+					(timestampMs == b.timestampMs && seq <= b.seq)) {
+					continue
+				}
+				*b = best{
+					preview: LastMessagePreview{
+						Text: text, MediaType: mediaType,
+						IsRevoked: isRevoked != 0, RevokedAt: revokedAt.String,
+					},
+					timestampMs: timestampMs, seq: seq, found: true,
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	for i, ref := range refs {
+		if bests[i].found {
+			out[CachedChatKey(ref)] = bests[i].preview
+		}
 	}
 	return out, nil
 }

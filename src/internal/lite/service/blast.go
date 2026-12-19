@@ -955,7 +955,7 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 	loc := s.blastLocation(ctx, tenantID)
 	rows := make([]blastRow, 0, len(records))
 	seenPhones := map[string]bool{}
-	var candidatePhones, candidateJIDs []string
+	var candidatePhones []string
 	for i, rec := range records {
 		row := blastRow{RowNum: i + 2, Variables: map[string]string{}}
 		row.PhoneRaw = strings.TrimSpace(rec[col["phone"]])
@@ -988,7 +988,6 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 				row.OptInAt = optInAt
 				row.RowHash = blastCSVRowHash(header, rec, col, phone, optInAt)
 				candidatePhones = append(candidatePhones, phone)
-				candidateJIDs = append(candidateJIDs, phone+"@s.whatsapp.net")
 			}
 		}
 		rows = append(rows, row)
@@ -1064,7 +1063,11 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 	} else if fileUnresolved2 {
 		unresolvedLID = true
 	}
-	blocked, err := s.st.BlastBlockedJIDs(ctx, tenantID, target.ConnectionID, target.StorageID, candidateJIDs)
+	// Round 14: blocked check under the send decision's identity
+	// rules — a block on the evidenced linked LID only excludes
+	// the candidate here exactly like the final decision refuses
+	// it (no preview/execution divergence).
+	blocked, err := s.st.BlastBlockedPhones(ctx, tenantID, target.ConnectionID, target.StorageID, candidatePhones)
 	if err != nil {
 		return nil, err
 	}
@@ -1079,7 +1082,7 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 			// Last STOP at/after the opt-in attestation wins; only a
 			// strictly newer attestation re-opens.
 			row.Reason = "opted_out"
-		case blocked[row.Phone+"@s.whatsapp.net"]:
+		case blocked[row.Phone]:
 			row.Reason = "blocked"
 		case unresolvedLID:
 			row.Reason = "unresolved_lid_opt_out"
