@@ -103,7 +103,7 @@ func TestBlastRound5FirstInstantAcrossIdentityKeys(t *testing.T) {
 	_, err = st.FinalizeBlastOptOutPending(ctx, tenant.ID, "lid:"+lid)
 	require.NoError(t, err)
 
-	stops, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
+	stops, _, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
 	require.NoError(t, err)
 	require.Equal(t, t1.Unix(), stops[phone].Unix(),
 		"latest stop is the first instant, not the t2 receipt stamp")

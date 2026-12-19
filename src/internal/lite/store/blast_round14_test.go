@@ -153,7 +153,7 @@ func TestBlastRound14LiteralLIDFormsBind(t *testing.T) {
 	// Latest-stop via bare-pair-linked LID key.
 	seed(`INSERT INTO blast_opt_outs (tenant_id, phone, source, created_at, device_id, connection_id)
 		VALUES ('tnt_a', '555000888@lid', 'inbound_keyword', 3000, 'dev-1', '')`)
-	stops, err := st.BlastLatestStopTimes(ctx, "tnt_a", []string{"966500000777"})
+	stops, _, err := st.BlastLatestStopTimes(ctx, "tnt_a", []string{"966500000777"})
 	require.NoError(t, err)
 	require.Equal(t, int64(3000), stops["966500000777"].Unix(),
 		"variant LID STOP binds phone through bare cached pair")

@@ -32,7 +32,7 @@ func TestBlastRound10PrimaryKeyPairBlocksPreviewCreateAndSendAfterDrain(t *testi
 
 	// The STOP exists only in the file, pair via primary key.
 	entry := fmt.Sprintf(`{"tenant_id":%q,"key":"lid:%s","phone":%q,`+
-		`"keyword":"stop","fingerprint":"fp-r10-e2e","link_evidence":true,`+
+		`"keyword":"stop","fingerprint":"fp-r10-e2e","link_evidence":true,"link_evidence_version":1,`+
 		`"device_id":%q,"stopped_at_unix":%d}`+"\n",
 		env.tenantA.ID, lid, phone, inboxDevA, env.now.Add(-time.Hour).Unix())
 	writeStopOutboxRaw(t, env.st, entry)

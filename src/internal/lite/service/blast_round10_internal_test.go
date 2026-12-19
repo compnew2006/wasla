@@ -44,7 +44,7 @@ func TestBlastRound10PrimaryKeyPairRestoreKeepsBothFormsBlocked(t *testing.T) {
 
 			line := `{"tenant_id":"` + tenantID + `",` + identity[1:len(identity)-1] +
 				`,"keyword":"stop","fingerprint":"fp-r10-` + name +
-				`","link_evidence":true,"device_id":"` + deviceID +
+				`","link_evidence":true,"link_evidence_version":1,"device_id":"` + deviceID +
 				`","stopped_at_unix":` + strconv.FormatInt(stoppedAt, 10) + `}` + "\n"
 			require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
 
@@ -78,7 +78,7 @@ func TestBlastRound10PrimaryKeyPairRestoreKeepsBothFormsBlocked(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, suppressed, "watcher suppresses %s after drain", form.phone)
 			}
-			stops, err := st.BlastLatestStopTimes(ctx, tenantID, []string{phone})
+			stops, _, err := st.BlastLatestStopTimes(ctx, tenantID, []string{phone})
 			require.NoError(t, err)
 			require.Equal(t, stoppedAt, stops[phone].Unix(),
 				"preview/create stop map sees the restored STOP under the phone form")

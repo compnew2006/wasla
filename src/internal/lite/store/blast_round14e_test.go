@@ -62,7 +62,7 @@ func TestBlastRound14EvidenceIngestToCacheAndLegacyPolicy(t *testing.T) {
 	require.True(t, unresolved, "legacy unproven link does not lift the pause")
 	// Suppression still binds the candidate (not eligible):
 	// latest STOP for the legacy-linked phone is the LID STOP.
-	stops, err := st.BlastLatestStopTimes(ctx, "tnt_b", []string{legacyPhone})
+	stops, _, err := st.BlastLatestStopTimes(ctx, "tnt_b", []string{legacyPhone})
 	require.NoError(t, err)
 	require.Equal(t, int64(1000), stops[legacyPhone].Unix(),
 		"unproven candidate still binds suppression fail-closed")
@@ -80,7 +80,9 @@ func TestBlastRound14EvidenceIngestToCacheAndLegacyPolicy(t *testing.T) {
 	require.Equal(t, int64(1000), row.CreatedAt.Unix(), "STOP never dropped by provenance policy")
 
 	// Legacy cached pair (pair_evidence=0, pre-027 unknown
-	// provenance): not evidence until re-proven.
+	// provenance): not evidence until re-proven — round 15: it
+	// is a precautionary candidate, so suppression expansion
+	// includes it fail-closed while resolution does not.
 	legacyPhone2, legacyLID2 := "966500000004", "555001004"
 	seed(`INSERT INTO cached_messages
 		(connection_id, device_id, chat_jid, id, seq, sender_jid, content,
@@ -89,8 +91,12 @@ func TestBlastRound14EvidenceIngestToCacheAndLegacyPolicy(t *testing.T) {
 		legacyLID2+"@lid", legacyPhone2+"@s.whatsapp.net")
 	keys, err := st.BlastIdentityKeys(ctx, "tnt_x", legacyPhone2, "")
 	require.NoError(t, err)
-	require.NotContains(t, keys, "lid:"+legacyLID2,
-		"unknown-provenance cached pair is not link evidence")
+	require.Contains(t, keys, "lid:"+legacyLID2,
+		"unknown-provenance cached pair expands suppression fail-closed")
+	resolved, err = st.BlastPhoneForLID(ctx, "tnt_x", legacyLID2)
+	require.NoError(t, err)
+	require.Equal(t, "", resolved,
+		"unknown-provenance cached pair never resolves identity")
 	// A new consistent incoming copy re-proves it.
 	_, err = st.UpsertCachedMessages(ctx, "tnt_x", []store.CachedMessage{{
 		DeviceID: "dev-1", ChatJID: legacyLID2 + "@lid", ID: "legacy-pair-2",

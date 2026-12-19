@@ -158,12 +158,12 @@ func TestBlastRound13StopInPreCommitWindowRollsBackFirstTx(t *testing.T) {
 	require.Zero(t, inFlight)
 	fingerprint, err = blastStopOutboxFingerprint(st)
 	require.NoError(t, err)
-	fileStopAt, fileUnresolved, err := blastFileSuppressionState(ctx, st,
+	fileVerdict, fileUnresolved, err := blastFileSuppressionState(ctx, st,
 		tenant.ID, phone, phone+"@s.whatsapp.net", "", "dev-1")
 	require.NoError(t, err)
 	require.False(t, fileUnresolved)
-	require.False(t, fileStopAt.IsZero(), "retry reads the STOP that landed pre-commit")
-	decision, err = decide(fileStopAt)
+	require.False(t, fileVerdict.liftableAt.IsZero(), "retry reads the STOP that landed pre-commit")
+	decision, err = decide(fileVerdict.liftableAt)
 	require.NoError(t, err)
 	require.Equal(t, "skipped_optout", decision.Outcome)
 }

@@ -1096,7 +1096,13 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 		if err := requireBlastSuperAdminTx(ctx, tx, actorUserID); err != nil {
 			return err
 		}
-		keys, err := blastIdentityKeysTx(ctx, tx, tenantID, key, "")
+		// Round 15: removal lifts only STOP rows reachable
+		// through a proven, unambiguous identity, and only on
+		// consent recorded on a resolved phone form. A STOP
+		// reachable only via an unproven/ambiguous link is
+		// present but not liftable (409) — consent on a
+		// candidate number never deletes another form's STOP.
+		fullKeys, keys, err := blastIdentityKeySetsTx(ctx, tx, tenantID, key, "")
 		if err != nil {
 			return err
 		}
@@ -1104,8 +1110,12 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 		for _, k := range keys {
 			keySet[k] = true
 		}
+		fullKeySet := map[string]bool{}
+		for _, k := range fullKeys {
+			fullKeySet[k] = true
+		}
 		// Stored keys naming this identity, any spelling (round 13).
-		storedKeys := func(table, col string) ([]string, error) {
+		storedKeysIn := func(table, col string, set map[string]bool) ([]string, error) {
 			rows, err := tx.QueryContext(ctx,
 				"SELECT "+col+" FROM "+table+" WHERE tenant_id = ?", tenantID)
 			if err != nil {
@@ -1118,17 +1128,27 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 				if err := rows.Scan(&stored); err != nil {
 					return nil, err
 				}
-				if k, ok := CanonicalBlastIdentity(stored); ok && keySet[k] {
+				if k, ok := CanonicalBlastIdentity(stored); ok && set[k] {
 					out = append(out, stored)
 				}
 			}
 			return out, rows.Err()
 		}
-		optOutKeys, err := storedKeys("blast_opt_outs", "phone")
+		optOutKeys, err := storedKeysIn("blast_opt_outs", "phone", keySet)
 		if err != nil {
 			return err
 		}
 		if len(optOutKeys) == 0 {
+			// A STOP exists only on an unproven/ambiguous
+			// candidate form: present, never liftable by
+			// candidate consent.
+			candidateKeys, err := storedKeysIn("blast_opt_outs", "phone", fullKeySet)
+			if err != nil {
+				return err
+			}
+			if len(candidateKeys) > 0 {
+				return ErrBlastOptOutRemovalRefused
+			}
 			return ErrNotFound
 		}
 		lastStop, err := blastLatestStopTx(ctx, tx, tenantID, keys)
@@ -1150,7 +1170,7 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 			}
 		}
 		// A pending STOP for any of the same keys must not resurrect it.
-		pendingKeys, err := storedKeys("blast_opt_out_pending", "phone_key")
+		pendingKeys, err := storedKeysIn("blast_opt_out_pending", "phone_key", keySet)
 		if err != nil {
 			return err
 		}
@@ -1652,6 +1672,12 @@ type BlastSendDecisionParams struct {
 	// unless the recipient opt-in is strictly newer).
 	FileStopAt        time.Time
 	FileUnresolvedLID bool
+	// FileStopUnliftable: a file STOP naming this recipient only
+	// through an unproven/ambiguous link (or a pre-027 file
+	// record whose link_evidence provenance is unverified,
+	// round 15) — it blocks regardless of the recipient opt-in
+	// instant; consent never transfers across an unproven link.
+	FileStopUnliftable bool
 	// GateOpen is the LITE_BLAST_FEATURE_GATE activation lock as
 	// read by the engine at decision time. False pauses the
 	// campaign (blast_gate_locked) even if the stored plan is
@@ -1847,7 +1873,7 @@ WHERE id = ? AND status = 'running'`, unix(now), campaign.ID); err != nil {
 		// tombstone, blocked. The post-commit recheck
 		// (RecheckBlastSend) runs the identical checks immediately
 		// before the gateway call.
-		blocker, planDeviceCap, planTenantCap, err := blastSendBlockerTx(ctx, tx, campaign, recipient, now, p.GateOpen, p.FileStopAt, p.FileUnresolvedLID)
+		blocker, planDeviceCap, planTenantCap, err := blastSendBlockerTx(ctx, tx, campaign, recipient, now, p.GateOpen, p.FileStopAt, p.FileUnresolvedLID, p.FileStopUnliftable)
 		if err != nil {
 			return err
 		}
@@ -1975,7 +2001,7 @@ WHERE id = ? AND status = 'sending' AND claim_token = ?`,
 // pause reason otherwise.
 func blastSendBlockerTx(ctx context.Context, ex blastQuerier, campaign *BlastCampaign,
 	recipient *BlastRecipient, now time.Time, gateOpen bool,
-	fileStopAt time.Time, fileUnresolvedLID bool) (string, int, int, error) {
+	fileStopAt time.Time, fileUnresolvedLID bool, fileStopUnliftable bool) (string, int, int, error) {
 	if !gateOpen {
 		return "blast_gate_locked", 0, 0, nil
 	}
@@ -2032,6 +2058,11 @@ SELECT blast_enabled, blast_daily_cap_per_device, blast_daily_cap_tenant,
 	// same last-STOP-wins timing rule — a file STOP at/after the
 	// recipient's opt-in attestation blocks even when its DB
 	// replay has not landed.
+	if fileStopUnliftable {
+		// Round 15: file STOP reachable only via an unproven
+		// link — the recipient's newer opt-in cannot lift it.
+		return "opted_out", planDevice, planTenant, nil
+	}
 	if !fileStopAt.IsZero() && !recipient.OptInAt.After(fileStopAt) {
 		return "opted_out", planDevice, planTenant, nil
 	}
@@ -2182,8 +2213,9 @@ type BlastRecheckParams struct {
 	GateOpen  bool
 	// FileStopAt / FileUnresolvedLID: durable STOP file outbox
 	// merged at recheck time (round 4, see BlastSendDecisionParams).
-	FileStopAt        time.Time
-	FileUnresolvedLID bool
+	FileStopAt         time.Time
+	FileUnresolvedLID  bool
+	FileStopUnliftable bool
 }
 
 // RecheckBlastSend is the FINAL check immediately before the gateway
@@ -2261,7 +2293,7 @@ WHERE id = ? AND status = 'running'`, unix(now), campaign.ID); err != nil {
 		if campaign.Status != "running" {
 			return skipWith("skipped_cancelled", "campaign_"+campaign.Status, false)
 		}
-		blocker, _, _, err := blastSendBlockerTx(ctx, tx, campaign, recipient, now, p.GateOpen, p.FileStopAt, p.FileUnresolvedLID)
+		blocker, _, _, err := blastSendBlockerTx(ctx, tx, campaign, recipient, now, p.GateOpen, p.FileStopAt, p.FileUnresolvedLID, p.FileStopUnliftable)
 		if err != nil {
 			return err
 		}
@@ -2283,33 +2315,59 @@ WHERE id = ? AND status = 'running'`, unix(now), campaign.ID); err != nil {
 // round-3 timing policy, shared by preview/creation analysis (via
 // BlastLatestStopTimes), the engine decision/recheck, and the
 // away-reply guard: expand the recipient to every canonical
-// identity key (phone + linked LIDs), take the LATEST stop instant
-// across opt-out row / pending STOP (original message time) /
-// tombstone, and block unless the consent attestation is STRICTLY
-// newer than that instant. A redelivered old STOP therefore never
+// identity key (phone + candidate linked LIDs), take the LATEST
+// stop instant across opt-out row / pending STOP (original
+// message time) / tombstone, and block unless the consent
+// attestation is STRICTLY newer than that instant AND the STOP
+// is reachable through a proven, unambiguous identity (round
+// 15: an unproven link expands suppression but never transfers
+// consent, so its STOP stands until the link is re-proven). A redelivered old STOP therefore never
 // re-blocks past a newer attestation/lift, and a STOP newer than
 // the attestation always blocks. optInAt zero (away-reply caller)
 // compares against the latest recorded opt-in instead, so a lifted
 // STOP with fresh consent does not block replies forever, while a
 // STOP with no newer consent still does.
 func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string, optInAt time.Time) (bool, error) {
-	keys, err := blastIdentityKeysTx(ctx, ex, tenantID, phone, jid)
+	full, resolved, err := blastIdentityKeySetsTx(ctx, ex, tenantID, phone, jid)
 	if err != nil {
 		return false, err
 	}
-	if len(keys) == 0 {
+	if len(full) == 0 {
 		return false, nil
 	}
-	lastStop, err := blastLatestStopTx(ctx, ex, tenantID, keys)
+	lastStop, err := blastLatestStopTx(ctx, ex, tenantID, full)
 	if err != nil {
 		return false, err
 	}
 	if lastStop.IsZero() {
 		return false, nil
 	}
+	// Round 15: consent transfers only across a proven,
+	// unambiguous identity. A STOP naming a key reachable only
+	// through an unproven/ambiguous link blocks regardless of
+	// any opt-in on a candidate form — the precautionary link
+	// expands suppression, it never lifts it.
+	resolvedSet := map[string]bool{}
+	for _, k := range resolved {
+		resolvedSet[k] = true
+	}
+	stopRows, err := blastStopRowsTx(ctx, ex, tenantID)
+	if err != nil {
+		return false, err
+	}
+	fullSet := map[string]bool{}
+	for _, k := range full {
+		fullSet[k] = true
+	}
+	for _, row := range stopRows {
+		if fullSet[row.key] && !resolvedSet[row.key] {
+			return true, nil
+		}
+	}
 	if optInAt.IsZero() {
-		// Latest recorded consent for any phone form of the identity.
-		latest, _, found, err := blastOptInLatestTx(ctx, ex, tenantID, keys)
+		// Latest recorded consent for a RESOLVED phone form of
+		// the identity (never a co-candidate's consent).
+		latest, _, found, err := blastOptInLatestTx(ctx, ex, tenantID, resolved)
 		if err != nil {
 			return false, err
 		}
@@ -2610,12 +2668,15 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).
 		}
 		done = true
 		// Superseded by strictly newer consent? Consent is keyed by
-		// phone; resolve every phone form of this identity.
-		keys, err := blastIdentityKeysTx(ctx, tx, tenantID, phoneKey, "")
+		// phone and transfers only across a proven, unambiguous
+		// identity (round 15): an opt-in on a phone linked to
+		// this STOP's LID only by an unproven candidate never
+		// supersedes it — the STOP finalizes and stands.
+		_, resolvedKeys, err := blastIdentityKeySetsTx(ctx, tx, tenantID, phoneKey, "")
 		if err != nil {
 			return err
 		}
-		if latest, _, found, err := blastOptInLatestTx(ctx, tx, tenantID, keys); err != nil {
+		if latest, _, found, err := blastOptInLatestTx(ctx, tx, tenantID, resolvedKeys); err != nil {
 			return err
 		} else if found {
 			optedIn := sql.NullInt64{Int64: latest, Valid: true}
@@ -2739,6 +2800,30 @@ INSERT INTO blast_lid_links (tenant_id, phone, lid, created_at, evidence)
 VALUES (?, ?, ?, ?, 'evidenced')
 ON CONFLICT(tenant_id, phone, lid) DO UPDATE SET evidence = 'evidenced'`,
 		tenantID, phone, lid, unix(time.Now().UTC()))
+	return err
+}
+
+// LinkBlastLIDUnproven records a precautionary phone<->LID
+// candidate whose evidence provenance is unverified (round 15:
+// a pre-027 STOP file record's link_evidence flag). The pair
+// expands suppression fail-closed but never resolves identity
+// or transfers consent until re-proven by an evidenced pair.
+// It never downgrades an existing evidenced row.
+func (s *Store) LinkBlastLIDUnproven(ctx context.Context, tenantID, phone, lid string) error {
+	defer BeginBlastSuppressionWrite()() // identity-link cache under the snapshot guard
+	phoneKey, phoneOK := CanonicalBlastIdentity(phone)
+	if !phoneOK || strings.HasPrefix(phoneKey, "lid:") {
+		return nil
+	}
+	lidDigits, lidOK := canonicalLIDDigits(lid)
+	if !lidOK {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO blast_lid_links (tenant_id, phone, lid, created_at, evidence)
+VALUES (?, ?, ?, ?, '')
+ON CONFLICT(tenant_id, phone, lid) DO NOTHING`,
+		tenantID, phoneKey, lidDigits, unix(time.Now().UTC()))
 	return err
 }
 

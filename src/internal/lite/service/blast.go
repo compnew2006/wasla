@@ -993,55 +993,42 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 		rows = append(rows, row)
 	}
 	// Latest STOP instant per phone (row + pending original time +
-	// tombstone, linked LIDs included): the last STOP wins unless
-	// the attestation is strictly newer; a redelivered old STOP
-	// never re-blocks past a newer attestation.
+	// tombstone, candidate linked LIDs included) plus the
+	// unliftable set (round 15): a STOP reachable only through
+	// an unproven/ambiguous link — DB or file, incl. a pre-027
+	// file record's unverified pair — excludes the candidate
+	// regardless of its opt-in attestation; consent transfers
+	// only across a proven identity. For liftable STOPs the last
+	// STOP wins unless the attestation is strictly newer; a
+	// redelivered old STOP never re-blocks past a newer one.
 	// Consistent read (round 6): file -> DB -> file sandwich so
 	// a STOP replaying file -> DB during analysis is seen by at
-	// least one side. The first file merge lands in a scratch
-	// map merged after the DB read; the existing merge below is
-	// the second file read.
-	fileFirst := map[string]time.Time{}
-	if err := blastFileStopTimes(s.st, tenantID, fileFirst); err != nil {
-		return nil, err
-	}
-	lastStops, err := s.st.BlastLatestStopTimes(ctx, tenantID, candidatePhones)
+	// least one side. An unreadable/corrupt outbox file refuses
+	// the analysis outright — never read as "no file STOPs".
+	fileFirst, fileFirstUnliftable, err := blastFileStopVerdicts(ctx, s.st, tenantID, candidatePhones)
 	if err != nil {
 		return nil, err
 	}
-	for phone, at := range fileFirst {
-		if at.After(lastStops[phone]) {
-			lastStops[phone] = at
-		}
-	}
-	// Merged file STOPs (round 4, error contract round 5): entries
-	// whose DB replay has not landed block preview/create exactly
-	// like DB STOPs, including LID-keyed entries linked to a
-	// candidate phone (shared identity expansion). An unreadable/
-	// corrupt outbox file refuses the analysis outright — it is
-	// never read as "no file STOPs".
-	if err := blastFileStopTimes(s.st, tenantID, lastStops); err != nil {
-		return nil, err
-	}
-	fileEntries, err := blastStopOutboxEntries(s.st)
+	lastStops, unliftableStops, err := s.st.BlastLatestStopTimes(ctx, tenantID, candidatePhones)
 	if err != nil {
 		return nil, err
 	}
-	if len(fileEntries) > 0 {
-		for _, phone := range candidatePhones {
-			keys, kerr := s.st.BlastIdentityKeys(ctx, tenantID, phone, phone+"@s.whatsapp.net")
-			if kerr != nil {
-				return nil, kerr
-			}
-			at, ferr := blastFileStopForRecipient(s.st, tenantID, phone, phone+"@s.whatsapp.net", keys)
-			if ferr != nil {
-				return nil, ferr
-			}
+	mergeFileVerdicts := func(liftable map[string]time.Time, unliftable map[string]bool) {
+		for phone, at := range liftable {
 			if at.After(lastStops[phone]) {
 				lastStops[phone] = at
 			}
 		}
+		for phone := range unliftable {
+			unliftableStops[phone] = true
+		}
 	}
+	mergeFileVerdicts(fileFirst, fileFirstUnliftable)
+	fileSecond, fileSecondUnliftable, err := blastFileStopVerdicts(ctx, s.st, tenantID, candidatePhones)
+	if err != nil {
+		return nil, err
+	}
+	mergeFileVerdicts(fileSecond, fileSecondUnliftable)
 	// An unresolved LID STOP on this device excludes every
 	// candidate: the stopper cannot be tied to a phone, so no
 	// recipient on this device is provably not them.
@@ -1078,6 +1065,11 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 			continue
 		}
 		switch {
+		case unliftableStops[row.Phone]:
+			// STOP reachable only via an unproven link: the
+			// attestation on this candidate number cannot lift
+			// it until the identity is re-proven (round 15).
+			row.Reason = "opted_out"
 		case !lastStops[row.Phone].IsZero() && !row.OptInAt.After(lastStops[row.Phone]):
 			// Last STOP at/after the opt-in attestation wins; only a
 			// strictly newer attestation re-opens.
@@ -1808,25 +1800,24 @@ func (s *BlastService) RemoveOptOut(ctx context.Context, actor *store.SessionUse
 	// sandwich, round 6) so a STOP moving file -> DB during the
 	// check is seen by the delete transaction's own latest-stop
 	// recheck or by the second file read.
-	keys, err := s.st.BlastIdentityKeys(ctx, tenantID, key, "")
+	verdict, err := blastFileStopVerdictForRecipient(ctx, s.st, tenantID, key, "")
 	if err != nil {
 		return err
 	}
-	fileStopAt, err := blastFileStopForRecipient(s.st, tenantID, key, "", keys)
-	if err != nil {
-		return err
+	if verdict.unliftable {
+		// File STOP reachable only via an unproven link (or a
+		// pre-027 record's unverified pair): consent on a
+		// candidate form never lifts it (round 15).
+		return ErrBlastOptOutRemovalRefused
 	}
-	if !fileStopAt.IsZero() {
+	if !verdict.liftableAt.IsZero() {
 		liftable := false
-		for _, k := range keys {
-			if strings.HasPrefix(k, "lid:") {
-				continue
-			}
+		for _, k := range verdict.consentPhones {
 			optedInAt, err := s.st.LatestBlastOptInAt(ctx, tenantID, k)
 			if err != nil {
 				return err
 			}
-			if optedInAt.After(fileStopAt) {
+			if optedInAt.After(verdict.liftableAt) {
 				liftable = true
 			}
 		}
@@ -2261,6 +2252,7 @@ func recordBlastStopPending(ctx context.Context, st *store.Store, tenantID, fing
 		}
 		if intent.LinkEvidence {
 			entry.Phone, entry.LID, entry.LinkEvidence = intent.Phone, intent.LID, true
+			entry.LinkEvidenceVersion = blastLinkEvidenceVersionCurrent
 		} else if intent.Phone != "" && intent.LID == "" {
 			entry.Phone = intent.Phone
 		} else if intent.LID != "" && intent.Phone == "" {

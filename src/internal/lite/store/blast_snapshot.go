@@ -129,21 +129,32 @@ func pairEvidenceVerdict(chatJID, senderJID, senderAltJID string, isFromMe bool)
 }
 
 // beginBlastSuppressionWriteForCached registers a cached-message
-// write iff any row carries a proven phone<->LID pair; the
-// returned done func is always safe to call.
+// write iff any row carries a phone<->LID pair candidate
+// (proven or precautionary — both expand suppression, round
+// 15); the returned done func is always safe to call. The
+// verdict is derived from the row's own addressing when the
+// caller has not stamped it (revoked-stub path).
 func beginBlastSuppressionWriteForCached(msgs ...CachedMessage) func() {
 	for _, msg := range msgs {
-		if msg.PairEvidence == 1 {
+		if msg.PairEvidence == 0 {
+			msg.PairEvidence = pairEvidenceVerdict(msg.ChatJID, msg.SenderJID, msg.SenderAltJID, msg.IsFromMe)
+		}
+		if cachedCandidatePairKeys(msg) != "" {
 			return BeginBlastSuppressionWrite()
 		}
 	}
 	return func() {}
 }
 
-// cachedPairKeys is the canonical phone<->LID pair a cached row
-// proves, or "" when the row is not proven pair evidence.
-func cachedPairKeys(msg CachedMessage) string {
-	if msg.PairEvidence != 1 {
+// cachedCandidatePairKeys is the canonical phone<->LID pair a
+// cached row names as a suppression candidate, or "" when the
+// row names no consistent pair. Proven rows (verdict 1) and
+// unknown-provenance legacy rows (0) are candidates; a rejected
+// row (-1) and outgoing rows never are. Candidatehood expands
+// suppression fail-closed only — resolution/consent transfer
+// additionally requires verdict 1 (see blastIdentityExpander).
+func cachedCandidatePairKeys(msg CachedMessage) string {
+	if msg.PairEvidence == -1 || msg.IsFromMe {
 		return ""
 	}
 	var phone, lid string
@@ -153,8 +164,14 @@ func cachedPairKeys(msg CachedMessage) string {
 			continue
 		}
 		if strings.HasPrefix(key, "lid:") {
+			if lid != "" && lid != key {
+				return ""
+			}
 			lid = key
 		} else {
+			if phone != "" && phone != key {
+				return ""
+			}
 			phone = key
 		}
 	}

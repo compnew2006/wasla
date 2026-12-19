@@ -158,6 +158,19 @@ import (
 // decision: one file pass per side, DB reads inside the same
 // snapshot, retry-or-refuse on any registered change.
 //
+// EVIDENCE PROVENANCE (round 15, Instinct on #282): a file
+// record's link_evidence flag written before migration 027 has
+// unverified provenance — the pair it asserts was never judged
+// by the one evidence rule. Such a record keeps its STOP, scope
+// (both forms bind suppression fail-closed) and original
+// instant across upgrade/restore, but the pair stays UNPROVEN:
+// it never resolves identity, lifts the unresolved-LID pause,
+// or transfers consent until re-proven by a new evidenced
+// event. Records written by current code stamp
+// link_evidence_version; only that stamped, evidenced pair is
+// trusted (identityPair). Replay of a legacy record learns the
+// pair as an unproven candidate link, never an evidenced one.
+//
 // IDENTITY (round 5): every file-STOP check resolves the recipient
 // through the same canonical identity expansion as the DB checks
 // (store.BlastIdentityKeys: phone + linked/cached LIDs, and
@@ -166,6 +179,11 @@ import (
 // and opt-out removal exactly like a DB STOP under that LID.
 
 const blastStopOutboxFileName = "blast-stop-outbox.jsonl"
+
+// blastLinkEvidenceVersionCurrent is the evidence-rule version
+// current writers stamp on an evidenced pair. A record without
+// it (pre-027 file) or with an unknown version is unproven.
+const blastLinkEvidenceVersionCurrent = 1
 
 // ErrBlastStopOutboxUnreadable: the STOP outbox file exists but
 // cannot be read completely (or holds a corrupt/partial line
@@ -193,8 +211,13 @@ type blastStopOutboxEntry struct {
 	// record asserting both without it is corrupt — two
 	// individually valid identifiers are not proof of one
 	// person, and replay must never link on assertion alone.
-	LinkEvidence  bool  `json:"link_evidence,omitempty"`
-	StoppedAtUnix int64 `json:"stopped_at_unix"`
+	LinkEvidence bool `json:"link_evidence,omitempty"`
+	// LinkEvidenceVersion stamps the evidence rule the pair was
+	// judged under (round 15). Absent/0 = pre-027 record whose
+	// link_evidence provenance is unverified: the pair is a
+	// precautionary candidate only, never trusted identity.
+	LinkEvidenceVersion int   `json:"link_evidence_version,omitempty"`
+	StoppedAtUnix       int64 `json:"stopped_at_unix"`
 }
 
 // blastStopOutboxMu serializes appends/replays in-process (the
@@ -420,7 +443,8 @@ func parseBlastStopOutboxLine(text string) (blastStopOutboxEntry, bool) {
 	var entry blastStopOutboxEntry
 	if err := json.Unmarshal([]byte(text), &entry); err != nil ||
 		entry.TenantID == "" || entry.Key == "" ||
-		entry.Keyword == "" || entry.StoppedAtUnix < 0 {
+		entry.Keyword == "" || entry.StoppedAtUnix < 0 ||
+		entry.LinkEvidenceVersion < 0 {
 		return blastStopOutboxEntry{}, false
 	}
 	key, ok := store.CanonicalBlastIdentity(entry.Key)
@@ -640,15 +664,28 @@ func (e blastStopOutboxEntry) entryKeys() []string {
 	return keys
 }
 
-// identityPair returns the evidenced phone<->LID pair from the
-// entry's VALIDATED identity set (round 10): entryKeys already
+// identityPair returns the TRUSTED evidenced phone<->LID pair
+// from the entry's validated identity set (round 10: entryKeys
 // includes the primary key itself, so key=lid:X with only a
 // Phone field, and key=phone with only a LID field, both yield
-// the pair. ok=false without link evidence or when the set
-// names a single form — replay/adoption must use this, never
-// the two optional fields alone, or the link (and with it
-// suppression on the other form) is lost when the file drains.
+// the pair) — but only when the record stamps the current
+// evidence-rule version (round 15). A pre-027 record's
+// link_evidence flag has unverified provenance: identityPair
+// refuses it, so restore/replay can never upgrade it into a
+// trusted link, resolved identity, or consent transfer.
 func (e blastStopOutboxEntry) identityPair() (phone, lid string, ok bool) {
+	if !e.LinkEvidence || e.LinkEvidenceVersion != blastLinkEvidenceVersionCurrent {
+		return "", "", false
+	}
+	return e.candidatePair()
+}
+
+// candidatePair returns the phone<->LID pair the record asserts
+// regardless of evidence provenance: trusted when identityPair
+// accepts it, otherwise a precautionary candidate that expands
+// suppression fail-closed (both forms bind) but resolves
+// nothing and lifts nothing until re-proven by a new event.
+func (e blastStopOutboxEntry) candidatePair() (phone, lid string, ok bool) {
 	if !e.LinkEvidence {
 		return "", "", false
 	}
@@ -672,29 +709,130 @@ func (e blastStopOutboxEntry) stoppedAt() time.Time {
 	return time.Unix(e.StoppedAtUnix, 0).UTC()
 }
 
-// blastFileStopTimes merges file STOP instants per phone into a
-// DB-derived latest-stop map (preview/create analysis). A file
-// read error propagates: the caller refuses the decision.
-func blastFileStopTimes(st *store.Store, tenantID string, into map[string]time.Time) error {
-	entries, err := blastStopOutboxEntries(st)
-	if err != nil {
-		return err
+// blastFileStopVerdict is the file side of one recipient's
+// suppression state under the round-15 classification rule:
+// liftableAt is the latest file STOP instant consent may lift
+// (STOP identity reachable through a proven, unambiguous
+// identity, or a current-version evidenced pair in the record
+// itself); unliftable reports a file STOP naming the recipient
+// only through an unproven/ambiguous link or a pre-027 record's
+// unverified pair — it blocks regardless of any opt-in on a
+// candidate form. consentPhones are the phone forms whose
+// recorded consent may lift liftableAt (resolved phones plus a
+// trusted record pair's phone).
+type blastFileStopVerdict struct {
+	liftableAt    time.Time
+	unliftable    bool
+	consentPhones []string
+}
+
+func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
+	tenantID string, full, resolved []string) blastFileStopVerdict {
+	fullSet := map[string]bool{}
+	for _, k := range full {
+		fullSet[k] = true
+	}
+	resolvedSet := map[string]bool{}
+	var verdict blastFileStopVerdict
+	for _, k := range resolved {
+		resolvedSet[k] = true
+		if !strings.HasPrefix(k, "lid:") {
+			verdict.consentPhones = append(verdict.consentPhones, k)
+		}
 	}
 	for _, entry := range entries {
 		if entry.TenantID != tenantID {
 			continue
 		}
-		at := entry.stoppedAt()
-		for _, k := range entry.entryKeys() {
-			if strings.HasPrefix(k, "lid:") {
-				continue // phone-keyed map; LID handled by expansion
+		keys := entry.entryKeys()
+		names := false
+		for _, k := range keys {
+			if fullSet[k] {
+				names = true
+				break
 			}
-			if at.After(into[k]) {
-				into[k] = at
+		}
+		if !names {
+			continue
+		}
+		primary, _ := store.CanonicalBlastIdentity(entry.Key)
+		trustedPhone, _, trusted := entry.identityPair()
+		liftable := resolvedSet[primary]
+		if !liftable && trusted {
+			for _, k := range keys {
+				if resolvedSet[k] {
+					liftable = true
+					break
+				}
+			}
+		}
+		if !liftable {
+			verdict.unliftable = true
+			continue
+		}
+		if at := entry.stoppedAt(); at.After(verdict.liftableAt) {
+			verdict.liftableAt = at
+		}
+		if trusted {
+			seen := false
+			for _, k := range verdict.consentPhones {
+				if k == trustedPhone {
+					seen = true
+				}
+			}
+			if !seen {
+				verdict.consentPhones = append(verdict.consentPhones, trustedPhone)
 			}
 		}
 	}
-	return nil
+	return verdict
+}
+
+// blastFileStopVerdictForRecipient reads the outbox once and
+// classifies its STOPs for one recipient under the store's
+// full/resolved identity key sets. A file read error propagates.
+func blastFileStopVerdictForRecipient(ctx context.Context, st *store.Store,
+	tenantID, phone, jid string) (blastFileStopVerdict, error) {
+	full, resolved, err := st.BlastIdentityKeySets(ctx, tenantID, phone, jid)
+	if err != nil {
+		return blastFileStopVerdict{}, err
+	}
+	entries, err := blastStopOutboxEntries(st)
+	if err != nil {
+		return blastFileStopVerdict{}, err
+	}
+	return blastFileStopVerdictInEntries(entries, tenantID, full, resolved), nil
+}
+
+// blastFileStopVerdicts classifies file STOPs for preview/create
+// candidates in one outbox read: per phone, the latest liftable
+// file STOP instant and whether an unliftable file STOP binds
+// the phone (consent on the candidate form cannot lift it).
+func blastFileStopVerdicts(ctx context.Context, st *store.Store,
+	tenantID string, phones []string) (map[string]time.Time, map[string]bool, error) {
+	liftable := map[string]time.Time{}
+	unliftable := map[string]bool{}
+	entries, err := blastStopOutboxEntries(st)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(entries) == 0 {
+		return liftable, unliftable, nil
+	}
+	for _, phone := range phones {
+		full, resolved, err := st.BlastIdentityKeySets(ctx, tenantID, phone, phone+"@s.whatsapp.net")
+		if err != nil {
+			return nil, nil, err
+		}
+		verdict := blastFileStopVerdictInEntries(entries, tenantID, full, resolved)
+		if !verdict.liftableAt.IsZero() {
+			liftable[phone] = verdict.liftableAt
+		}
+		if verdict.unliftable {
+			unliftable[phone] = true
+		}
+	}
+	return liftable, unliftable, nil
 }
 
 // blastFileUnresolvedLIDInEntries is the unresolved-LID
@@ -708,9 +846,11 @@ func blastFileUnresolvedLIDInEntries(ctx context.Context, st *store.Store,
 		if entry.TenantID != tenantID {
 			continue
 		}
-		// Round 10: an evidenced pair in the validated identity
-		// set (primary key included) is resolved/recipient-scoped
-		// even when the Phone field itself is empty.
+		// Round 10/15: only a TRUSTED evidenced pair in the
+		// validated identity set (primary key included, current
+		// evidence version) is resolved/recipient-scoped. A
+		// pre-027 record's unverified pair does not lift the
+		// pause; a proven DB link still can (checked below).
 		if _, _, paired := entry.identityPair(); paired {
 			continue
 		}
@@ -756,103 +896,55 @@ func blastFileUnresolvedLID(ctx context.Context, st *store.Store, tenantID, conn
 	return blastFileUnresolvedLIDInEntries(ctx, st, entries, tenantID, connectionID, deviceID)
 }
 
-// blastFileStopForRecipientInEntries is blastFileStopForRecipient
-// over one already-read entries slice (round 10 single pass).
-func blastFileStopForRecipientInEntries(entries []blastStopOutboxEntry,
-	tenantID, phone, jid string, extraKeys []string) time.Time {
-	want := map[string]bool{}
-	for _, raw := range append([]string{phone, jid}, extraKeys...) {
-		if k, ok := store.CanonicalBlastIdentity(raw); ok {
-			want[k] = true
-		}
-	}
-	var latest time.Time
-	for _, entry := range entries {
-		if entry.TenantID != tenantID {
-			continue
-		}
-		for _, k := range entry.entryKeys() {
-			if want[k] {
-				if at := entry.stoppedAt(); at.After(latest) {
-					latest = at
-				}
-				break
-			}
-		}
-	}
-	return latest
-}
-
-// blastFileStopForRecipient returns the latest file STOP instant
-// naming this recipient under any identity form the caller knows
-// (phone, JID, plus DB-expanded linked keys passed in extraKeys —
-// the shared BlastIdentityKeys expansion, round 5, so a file STOP
-// under a linked LID names the phone recipient and vice versa).
-// A file read error propagates.
-func blastFileStopForRecipient(st *store.Store, tenantID, phone, jid string, extraKeys []string) (time.Time, error) {
-	entries, err := blastStopOutboxEntries(st)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return blastFileStopForRecipientInEntries(entries, tenantID, phone, jid, extraKeys), nil
-}
-
 // blastFileSuppressionState is the file side of ONE suppression
-// decision (round 10): the recipient's latest file STOP instant
-// AND the unresolved-LID device state from a SINGLE outbox read
-// under a single identity expansion — the two halves can never
-// come from different file/link states. Callers still run it
-// inside the snapshot guard (or the engine's generation-checked
-// recheck loop) so the DB half joins the same snapshot.
+// decision (round 10): the recipient's file STOP verdict AND
+// the unresolved-LID device state from a SINGLE outbox read
+// under a single identity classification — the two halves can
+// never come from different file/link states. Callers still run
+// it inside the snapshot guard (or the engine's
+// generation-checked recheck loop) so the DB half joins the
+// same snapshot.
 func blastFileSuppressionState(ctx context.Context, st *store.Store,
-	tenantID, phone, jid, connectionID, deviceID string) (stopAt time.Time, unresolved bool, err error) {
-	keys, err := st.BlastIdentityKeys(ctx, tenantID, phone, jid)
+	tenantID, phone, jid, connectionID, deviceID string) (blastFileStopVerdict, bool, error) {
+	full, resolved, err := st.BlastIdentityKeySets(ctx, tenantID, phone, jid)
 	if err != nil {
-		return time.Time{}, false, err
+		return blastFileStopVerdict{}, false, err
 	}
 	entries, err := blastStopOutboxEntries(st)
 	if err != nil {
-		return time.Time{}, false, err
+		return blastFileStopVerdict{}, false, err
 	}
-	stopAt = blastFileStopForRecipientInEntries(entries, tenantID, phone, jid, keys)
-	unresolved, err = blastFileUnresolvedLIDInEntries(ctx, st, entries, tenantID, connectionID, deviceID)
-	return stopAt, unresolved, err
+	verdict := blastFileStopVerdictInEntries(entries, tenantID, full, resolved)
+	unresolved, err := blastFileUnresolvedLIDInEntries(ctx, st, entries, tenantID, connectionID, deviceID)
+	return verdict, unresolved, err
 }
 
 // blastFileOptedOut is the merged-read suppression predicate for
 // callers outside the store transaction (away reply, watcher):
 // a file STOP blocks unless a strictly newer consent is recorded
-// in the DB (same timing rule as everywhere). Round 5: identity
-// expands through store.BlastIdentityKeys exactly like the DB
-// check (a file-only STOP under a linked LID blocks the phone
-// chat/recipient, and a phone-keyed file STOP blocks the LID
-// chat), consent is checked under every phone form of the
-// identity, and every error — file unreadable/corrupt, identity
-// expansion, consent lookup — propagates so the caller fails
-// closed instead of sending.
+// in the DB (same timing rule as everywhere) AND the STOP is
+// liftable — reachable through a proven identity (round 15: an
+// unproven link or pre-027 record pair expands suppression but
+// never transfers consent). Every error — file
+// unreadable/corrupt, identity expansion, consent lookup —
+// propagates so the caller fails closed instead of sending.
 func blastFileOptedOut(ctx context.Context, st *store.Store, tenantID, phone, jid string) (bool, error) {
-	keys, err := st.BlastIdentityKeys(ctx, tenantID, phone, jid)
+	verdict, err := blastFileStopVerdictForRecipient(ctx, st, tenantID, phone, jid)
 	if err != nil {
 		return false, err
 	}
-	at, err := blastFileStopForRecipient(st, tenantID, phone, jid, keys)
-	if err != nil {
-		return false, err
+	if verdict.unliftable {
+		return true, nil
 	}
-	if at.IsZero() {
+	if verdict.liftableAt.IsZero() {
 		return false, nil
 	}
-	// A strictly newer recorded opt-in lifts it (replay will
-	// supersede the entry); without one the file STOP stands.
-	for _, k := range keys {
-		if strings.HasPrefix(k, "lid:") {
-			continue
-		}
+	for _, k := range verdict.consentPhones {
 		optedInAt, err := st.LatestBlastOptInAt(ctx, tenantID, k)
 		if err != nil {
 			return false, err
 		}
-		if optedInAt.After(at) {
+		if optedInAt.After(verdict.liftableAt) {
 			return false, nil
 		}
 	}
@@ -919,28 +1011,25 @@ func blastWatcherSuppressedConsistent(ctx context.Context, st *store.Store,
 func blastWatcherSuppressedSandwich(ctx context.Context, st *store.Store,
 	tenantID, phone, jid, connectionID, deviceID string) (bool, error) {
 	fileSide := func() (bool, error) {
-		stopAt, unresolved, err := blastFileSuppressionState(ctx, st, tenantID, phone, jid, connectionID, deviceID)
+		verdict, unresolved, err := blastFileSuppressionState(ctx, st, tenantID, phone, jid, connectionID, deviceID)
 		if err != nil || unresolved {
 			return unresolved, err
 		}
-		if stopAt.IsZero() {
+		if verdict.unliftable {
+			return true, nil
+		}
+		if verdict.liftableAt.IsZero() {
 			return false, nil
 		}
-		// File STOP stands unless strictly newer consent (same
-		// timing rule as blastFileOptedOut).
-		keys, err := st.BlastIdentityKeys(ctx, tenantID, phone, jid)
-		if err != nil {
-			return false, err
-		}
-		for _, k := range keys {
-			if strings.HasPrefix(k, "lid:") {
-				continue
-			}
+		// File STOP stands unless strictly newer consent on a
+		// resolved/trusted phone form (same rule as
+		// blastFileOptedOut).
+		for _, k := range verdict.consentPhones {
 			optedInAt, err := st.LatestBlastOptInAt(ctx, tenantID, k)
 			if err != nil {
 				return false, err
 			}
-			if optedInAt.After(stopAt) {
+			if optedInAt.After(verdict.liftableAt) {
 				return false, nil
 			}
 		}
@@ -1051,6 +1140,18 @@ func replayBlastStopOutboxFileStatus(ctx context.Context, st *store.Store) (int,
 		if phone, lid, ok := entry.identityPair(); ok {
 			if err := st.LinkBlastLID(ctx, entry.TenantID, phone, lid); err != nil {
 				log.Printf("lite blast: STOP outbox replay link failed (kept for retry): %v", err)
+				remaining = append(remaining, line.text)
+				continue
+			}
+		} else if phone, lid, ok := entry.candidatePair(); ok {
+			// Round 15: pre-027 record — preserve the STOP's
+			// scope after the file drains by learning the pair
+			// as an UNPROVEN candidate (suppression binds both
+			// forms), never as evidenced identity. It resolves
+			// nothing and lifts nothing until a new evidenced
+			// event re-proves it.
+			if err := st.LinkBlastLIDUnproven(ctx, entry.TenantID, phone, lid); err != nil {
+				log.Printf("lite blast: STOP outbox replay candidate link failed (kept for retry): %v", err)
 				remaining = append(remaining, line.text)
 				continue
 			}
@@ -1178,9 +1279,9 @@ func blastStopOutboxFingerprintLocked(st *store.Store) (string, error) {
 func blastStopOutboxFingerprintOf(entries []blastStopOutboxEntry) string {
 	h := sha256.New()
 	for _, e := range entries {
-		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%t|%d\n",
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%t|%d|%d\n",
 			e.TenantID, e.Key, e.Fingerprint, e.DeviceID, e.ConnectionID,
-			e.Phone, e.LID, e.LinkEvidence, e.StoppedAtUnix)
+			e.Phone, e.LID, e.LinkEvidence, e.LinkEvidenceVersion, e.StoppedAtUnix)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

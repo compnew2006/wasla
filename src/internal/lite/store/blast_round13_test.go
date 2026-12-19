@@ -168,7 +168,7 @@ func TestBlastRound13LegacyVariantRowsBackfillAndBind(t *testing.T) {
 	optedInAt, err := st.LatestBlastOptInAt(ctx, "tnt_r13", phone)
 	require.NoError(t, err)
 	require.Equal(t, int64(4000), optedInAt.Unix())
-	stops, err := st.BlastLatestStopTimes(ctx, "tnt_r13", []string{phone})
+	stops, _, err := st.BlastLatestStopTimes(ctx, "tnt_r13", []string{phone})
 	require.NoError(t, err)
 	require.Equal(t, int64(7000), stops[phone].Unix(),
 		"variant stop-history key backfilled and counted")
