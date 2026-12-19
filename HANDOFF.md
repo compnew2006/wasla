@@ -1793,3 +1793,42 @@ behind LITE_BLAST_FEATURE_GATE (default off); needs-browser
 isolated API alternative executed, walk NOT claimed) +
 needs-live-test (real send/STOP/LID) owed; no activation
 claim.
+
+Round 18 (Instinct on #288, 18:01 Cairo: #287 accepted and
+the 409 UI item closed, round 17 partially accepted, Blast
+closed): history-only STOP scope re-evaluated when the link
+changes. Previously, a trusted STOP restored while a strictly
+newer consent already stood was superseded into
+blast_stop_history only (no active/pending row, file drained);
+if phone/LID ambiguity appeared after the drain, the DB
+device-pause check never read history, so the pause did not
+return, and the recipient check could still accept the consent
+for the same number (the phone seed is always in the resolved
+set) despite the ambiguity. Fix: the unresolved-LID device
+check now also scans blast_stop_history with each tombstone's
+original tenant/device/connection scope, and one shared
+ambiguity test (phoneIdentityAmbiguous: candidate LIDs exist
+but no proven pair unique in both directions) drives device
+pause, recipient consent-lift (blastOptedOutTx), preview/create
+classification (BlastLatestStopTimes unliftable), and opt-out
+removal still-suppressed state. While ambiguity stands the
+history STOP pauses its scoped device fail-closed and consent
+does not lift it through the unproven identity; when ambiguity
+clears the same retained tombstone is liftable by the newer
+consent again — the STOP is never dropped. History-only
+removal under ambiguity answers explicit still_suppressed
+(removed:false) instead of a bare not-found. Proven by
+TestBlastRound18HistoryOnlyStopReevaluatedWhenAmbiguityAppears
+(phone- and LID-keyed restore x competing-phone / second-LID /
+unproven-candidate ambiguity, fake sender only: restore drains
+to history-only with consent lifting while proven, ambiguity
+after drain returns the scoped pause — other device, other
+connection, and other tenant unpaused — preview excludes
+opted_out, removal still-suppressed, campaign pauses with zero
+fake-gateway sends, ambiguity clears and resume sends exactly
+once, history instant retained throughout). Blast remains
+LOCKED behind LITE_BLAST_FEATURE_GATE (default off);
+needs-browser (preview/create UI walk — no live browser in
+this context, isolated API/service alternative executed, walk
+NOT claimed) + needs-live-test (real send/STOP/LID) owed; no
+activation claim.

@@ -346,6 +346,41 @@ func (e *blastIdentityExpander) resolvedLIDPhone(lid string) (string, bool) {
 	return "", false
 }
 
+// phoneIdentityAmbiguous reports whether a phone has candidate
+// LIDs but no proven, unambiguous identity (round 18): competing
+// candidates in either direction, or an unproven candidate. A
+// phone with no candidate LID, or exactly one proven pair unique
+// in both directions, is not ambiguous. This is the same test the
+// device-pause check applies to a phone-form STOP, so recipient
+// consent-lift and device pause can never disagree when a link
+// change makes a previously proven identity ambiguous.
+func (e *blastIdentityExpander) phoneIdentityAmbiguous(phone string) bool {
+	lids := e.byPhone[phone]
+	if len(lids) == 0 {
+		return false
+	}
+	if len(lids) != 1 {
+		return true
+	}
+	resolvedPhone, resolved := e.resolvedLIDPhone(lids[0])
+	return !resolved || resolvedPhone != phone
+}
+
+// recipientIdentityAmbiguous reports whether any resolved phone
+// form of a recipient is identity-ambiguous. Resolved forms are
+// the caller's seed plus proven unambiguous hops, so an ambiguous
+// resolved phone is the seed itself: consent recorded on it must
+// not lift any STOP naming the recipient's full candidate set
+// while the ambiguity stands (round 18 history-only STOP).
+func (e *blastIdentityExpander) recipientIdentityAmbiguous(resolved []string) bool {
+	for _, k := range resolved {
+		if !strings.HasPrefix(k, "lid:") && e.phoneIdentityAmbiguous(k) {
+			return true
+		}
+	}
+	return false
+}
+
 func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
 	full, _, err := blastIdentityKeySetsTx(ctx, ex, tenantID, phone, jid)
 	return full, err
@@ -360,6 +395,15 @@ func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, 
 // lift a STOP. A STOP naming a full-only key blocks regardless
 // of any opt-in recorded on a candidate form.
 func blastIdentityKeySetsTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) (full, resolved []string, err error) {
+	full, resolved, _, err = blastIdentityKeySetsWithExpanderTx(ctx, ex, tenantID, phone, jid)
+	return full, resolved, err
+}
+
+// blastIdentityKeySetsWithExpanderTx is blastIdentityKeySetsTx
+// plus the loaded identity graph, for callers that must also
+// judge current ambiguity (round 18: a history-only STOP is
+// re-evaluated when the link state changes).
+func blastIdentityKeySetsWithExpanderTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) (full, resolved []string, expander *blastIdentityExpander, err error) {
 	var keys []string
 	if primary, ok := CanonicalBlastIdentity(phone); ok {
 		keys = append(keys, primary)
@@ -369,11 +413,11 @@ func blastIdentityKeySetsTx(ctx context.Context, ex blastQuerier, tenantID, phon
 			keys = append(keys, k)
 		}
 	}
-	expander, err := loadBlastIdentityExpander(ctx, ex, tenantID)
+	expander, err = loadBlastIdentityExpander(ctx, ex, tenantID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return expander.expand(keys), expander.expandResolved(keys), nil
+	return expander.expand(keys), expander.expandResolved(keys), expander, nil
 }
 
 // BlastIdentityKeySets is blastIdentityKeySetsTx for callers
@@ -402,6 +446,11 @@ type blastStopRow struct {
 	storedKey string
 	key       string
 	at        int64
+	// history marks a blast_stop_history tombstone: it survives
+	// opt-out removal and is re-evaluated under the CURRENT link
+	// state (round 18), unlike the active/pending rows a removal
+	// deletes.
+	history bool
 }
 
 // blastStopRowsTx scans the tenant's STOP records (opt-out row,
@@ -410,13 +459,16 @@ type blastStopRow struct {
 // one; no suppression lookup matches the stored value literally.
 func blastStopRowsTx(ctx context.Context, ex blastQuerier, tenantID string) ([]blastStopRow, error) {
 	var out []blastStopRow
-	for _, q := range []string{
-		`SELECT phone, created_at FROM blast_opt_outs WHERE tenant_id = ?`,
-		`SELECT phone_key, CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
-		 FROM blast_opt_out_pending WHERE tenant_id = ?`,
-		`SELECT phone_key, stopped_at FROM blast_stop_history WHERE tenant_id = ?`,
+	for _, src := range []struct {
+		query   string
+		history bool
+	}{
+		{`SELECT phone, created_at FROM blast_opt_outs WHERE tenant_id = ?`, false},
+		{`SELECT phone_key, CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
+		 FROM blast_opt_out_pending WHERE tenant_id = ?`, false},
+		{`SELECT phone_key, stopped_at FROM blast_stop_history WHERE tenant_id = ?`, true},
 	} {
-		rows, err := ex.QueryContext(ctx, q, tenantID)
+		rows, err := ex.QueryContext(ctx, src.query, tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -428,7 +480,7 @@ func blastStopRowsTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 				return nil, err
 			}
 			if key, ok := CanonicalBlastIdentity(stored); ok {
-				out = append(out, blastStopRow{storedKey: stored, key: key, at: at})
+				out = append(out, blastStopRow{storedKey: stored, key: key, at: at, history: src.history})
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -506,7 +558,12 @@ func blastLatestStopTx(ctx context.Context, ex blastQuerier, tenantID string, ke
 // ONLY through an unproven or ambiguous link (round 15): such a
 // STOP binds suppression fail-closed and a newer opt-in recorded
 // on the candidate phone does NOT lift it; only a proven,
-// unambiguous identity lets consent transfer. Preview/creation
+// unambiguous identity lets consent transfer. Round 18: the
+// same holds when the STOP names the phone itself (history-only
+// after a newer-consent supersede) but the phone's identity has
+// SINCE become ambiguous — the tombstone is re-evaluated under
+// the current link state, so consent stops lifting it until the
+// ambiguity clears. Preview/creation
 // compare each row's opt_in_at against the instant for liftable
 // STOPs (the last STOP wins unless the attestation is strictly
 // newer, even when the opt-out row itself was lifted, and a
@@ -534,6 +591,12 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 		for _, k := range expander.expandResolved([]string{ph}) {
 			resolved[k] = true
 		}
+		// Round 18: a phone whose identity is currently
+		// ambiguous cannot lift ANY STOP naming its candidate
+		// set — including a history-only STOP keyed by the phone
+		// itself, which the resolved set alone would call
+		// liftable merely because the seed is in it.
+		ambiguous := expander.phoneIdentityAmbiguous(ph)
 		// Every expanded key (linked LID and, under ambiguity,
 		// co-candidate phones): preview/create must see the same
 		// latest STOP the send decision's identity expansion sees.
@@ -545,7 +608,7 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 			if t := fromUnix(at); t.After(out[ph]) {
 				out[ph] = t
 			}
-			if !resolved[k] {
+			if !resolved[k] || ambiguous {
 				unliftable[ph] = true
 			}
 		}

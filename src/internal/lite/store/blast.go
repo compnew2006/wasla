@@ -1102,9 +1102,12 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 // reports that a STOP record reachable only through an
 // unproven/ambiguous identity link (opt-out row, pending STOP
 // or tombstone on a full-only key) still blocks the recipient
-// after the liftable record(s) were deleted. The deletion
-// commits either way; the caller must surface stillSuppressed
-// explicitly instead of reporting plain success.
+// after the liftable record(s) were deleted. Round 18: a
+// surviving history tombstone also still blocks while the
+// recipient's own identity is currently ambiguous, even when
+// it names the phone itself. The deletion commits either way;
+// the caller must surface stillSuppressed explicitly instead
+// of reporting plain success.
 func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone string, actorUserID int64) (bool, error) {
 	defer BeginBlastSuppressionWrite()() // round 10 snapshot guard
 	now := time.Now().UTC()
@@ -1123,7 +1126,7 @@ func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone 
 		// reachable only via an unproven/ambiguous link is
 		// present but not liftable (409) — consent on a
 		// candidate number never deletes another form's STOP.
-		fullKeys, keys, err := blastIdentityKeySetsTx(ctx, tx, tenantID, key, "")
+		fullKeys, keys, expander, err := blastIdentityKeySetsWithExpanderTx(ctx, tx, tenantID, key, "")
 		if err != nil {
 			return err
 		}
@@ -1170,6 +1173,24 @@ func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone 
 			if len(candidateKeys) > 0 {
 				return ErrBlastOptOutRemovalRefused
 			}
+			// Round 18: no active row, but a pending/history
+			// STOP still blocks under the current link state
+			// (history-only tombstone + ambiguity learned after
+			// the consent supersede, or a full-only pending
+			// STOP): report still-suppressed honestly instead
+			// of a bare not-found that implies no STOP exists.
+			// Nothing is deleted.
+			ambiguous := expander.recipientIdentityAmbiguous(keys)
+			stopRows, err := blastStopRowsTx(ctx, tx, tenantID)
+			if err != nil {
+				return err
+			}
+			for _, row := range stopRows {
+				if fullKeySet[row.key] && (!keySet[row.key] || ambiguous) {
+					stillSuppressed = true
+					return ErrBlastOptOutStillSuppressed
+				}
+			}
 			return ErrNotFound
 		}
 		lastStop, err := blastLatestStopTx(ctx, tx, tenantID, keys)
@@ -1186,12 +1207,19 @@ func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone 
 		// Round 16 mixed state: a STOP on a full-only
 		// (unproven/ambiguous-link) key survives this deletion
 		// and keeps blocking — report it, never bare success.
+		// Round 18: a surviving history tombstone (never
+		// deleted) also keeps blocking while the recipient's
+		// identity is currently ambiguous, even on the phone
+		// key itself; the active/pending rows this removal
+		// deletes do not count.
+		ambiguous := expander.recipientIdentityAmbiguous(keys)
 		stopRows, err := blastStopRowsTx(ctx, tx, tenantID)
 		if err != nil {
 			return err
 		}
 		for _, row := range stopRows {
-			if fullKeySet[row.key] && !keySet[row.key] {
+			survives := row.history || !keySet[row.key]
+			if survives && fullKeySet[row.key] && (!keySet[row.key] || ambiguous) {
 				stillSuppressed = true
 				break
 			}
@@ -1559,16 +1587,23 @@ func (s *Store) ReauthorizeBlastCampaignReturn(ctx context.Context, tenantID, ca
 }
 
 // blastUnresolvedLIDOptOutTx reports whether an unresolved LID STOP
-// blocks Blast sends from this device: an opt-out (or pending STOP)
-// keyed 'lid:<digits>' with NO known phone link (blast_lid_links
-// or a cached addressing pair — round 4 identity parity), attributed to this
+// blocks Blast sends from this device: an opt-out, pending STOP,
+// or STOP-history tombstone (round 18) keyed 'lid:<digits>' with
+// NO proven unambiguous phone link (blast_lid_links or a cached
+// addressing pair — round 4 identity parity), attributed to this
 // (connection, device) — or to an unknown device (” rows from
 // before migration 023, which fail closed for every device). The
 // person who said STOP cannot be tied to a phone number, so sending
 // from that device could message exactly them; the campaign pauses
-// until the link is learned or an operator removes/reviews the
-// opt-out. A LID opt-out WITH a known link is recipient-scoped
-// instead (blastOptedOutTx) and does not pause the device.
+// until the identity is proven unambiguous again. Round 18: the
+// history tombstone is re-evaluated under the CURRENT link state
+// — a STOP superseded into history by a newer consent while the
+// identity was proven pauses its scoped device again if ambiguity
+// appears after the file drains, and lifts when ambiguity clears;
+// the STOP is never dropped and consent never lifts it through an
+// unproven identity meanwhile. A STOP whose identity is proven
+// unambiguous is recipient-scoped instead (blastOptedOutTx) and
+// does not pause the device.
 func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, connectionID, deviceID string) (bool, error) {
 	// Round 14: canonicalize BEFORE filtering — no literal
 	// 'lid:%' / '%@lid' pre-filter. A LID STOP stored as
@@ -1584,6 +1619,12 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 		`SELECT phone, device_id, connection_id FROM blast_opt_outs
 		 WHERE tenant_id = ?`,
 		`SELECT phone_key, device_id, connection_id FROM blast_opt_out_pending
+		 WHERE tenant_id = ?`,
+		// Round 18: history tombstones carry their original
+		// device/connection scope; a history-only STOP (newer
+		// consent at restore) re-enters this check whenever the
+		// link state changes.
+		`SELECT phone_key, device_id, connection_id FROM blast_stop_history
 		 WHERE tenant_id = ?`,
 	} {
 		rows, err := ex.QueryContext(ctx, q, tenantID)
@@ -1622,13 +1663,13 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 				// never make the pause vanish while ambiguity
 				// stands, whenever the competing link was learned.
 				// No candidate LID, or a proven unambiguous pair,
-				// stays recipient-scoped (no pause).
-				if lids := expander.byPhone[key]; len(lids) > 0 {
-					resolvedPhone, resolved := expander.resolvedLIDPhone(lids[0])
-					if len(lids) != 1 || !resolved || resolvedPhone != key {
-						_ = rows.Close()
-						return true, nil
-					}
+				// stays recipient-scoped (no pause). Round 18:
+				// the same test covers a history-only phone-form
+				// tombstone whose identity turned ambiguous
+				// after the consent supersede.
+				if expander.phoneIdentityAmbiguous(key) {
+					_ = rows.Close()
+					return true, nil
 				}
 				continue
 			}
@@ -2382,7 +2423,7 @@ WHERE id = ? AND status = 'running'`, unix(now), campaign.ID); err != nil {
 // STOP with fresh consent does not block replies forever, while a
 // STOP with no newer consent still does.
 func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string, optInAt time.Time) (bool, error) {
-	full, resolved, err := blastIdentityKeySetsTx(ctx, ex, tenantID, phone, jid)
+	full, resolved, expander, err := blastIdentityKeySetsWithExpanderTx(ctx, ex, tenantID, phone, jid)
 	if err != nil {
 		return false, err
 	}
@@ -2400,11 +2441,18 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 	// unambiguous identity. A STOP naming a key reachable only
 	// through an unproven/ambiguous link blocks regardless of
 	// any opt-in on a candidate form — the precautionary link
-	// expands suppression, it never lifts it.
+	// expands suppression, it never lifts it. Round 18: the
+	// same holds when the recipient's own phone identity is
+	// currently ambiguous and the STOP names the phone itself
+	// (history-only after a newer-consent supersede, ambiguity
+	// learned after the drain) — the tombstone is re-evaluated
+	// under the current link state and consent stops lifting
+	// it until the ambiguity clears.
 	resolvedSet := map[string]bool{}
 	for _, k := range resolved {
 		resolvedSet[k] = true
 	}
+	ambiguous := expander.recipientIdentityAmbiguous(resolved)
 	stopRows, err := blastStopRowsTx(ctx, ex, tenantID)
 	if err != nil {
 		return false, err
@@ -2414,7 +2462,7 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 		fullSet[k] = true
 	}
 	for _, row := range stopRows {
-		if fullSet[row.key] && !resolvedSet[row.key] {
+		if fullSet[row.key] && (!resolvedSet[row.key] || ambiguous) {
 			return true, nil
 		}
 	}
