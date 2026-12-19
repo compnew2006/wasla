@@ -1611,6 +1611,25 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 				continue
 			}
 			if !strings.HasPrefix(key, "lid:") {
+				// Round 17 follow-up (Instinct on #285/#286): a
+				// PHONE-form STOP whose phone has candidate LIDs
+				// but no proven, unambiguous identity (competing
+				// link in either direction, or unproven candidate)
+				// pauses the device exactly like the LID form —
+				// the file-side check pauses on the same state,
+				// so draining a phone-keyed STOP record (the
+				// normal ingest form for an evidenced pair) can
+				// never make the pause vanish while ambiguity
+				// stands, whenever the competing link was learned.
+				// No candidate LID, or a proven unambiguous pair,
+				// stays recipient-scoped (no pause).
+				if lids := expander.byPhone[key]; len(lids) > 0 {
+					resolvedPhone, resolved := expander.resolvedLIDPhone(lids[0])
+					if len(lids) != 1 || !resolved || resolvedPhone != key {
+						_ = rows.Close()
+						return true, nil
+					}
+				}
 				continue
 			}
 			// Only a proven unambiguous candidate resolves the
