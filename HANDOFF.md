@@ -1394,3 +1394,30 @@ and unclaim retry tests (fake sender only). Blast still LOCKED
 behind LITE_BLAST_FEATURE_GATE; needs-browser (preview/create
 UI walk) + needs-live-test (real send/STOP/LID) owed; no
 activation claim.
+
+Round 13 part 1 (2026-12-19, Instinct on #275 blocker 1):
+the final STOP verification is now atomic with the SQLite
+commit. DecideBlastSend accepts a CommitGuard the engine
+binds to the STOP-outbox mutex; the store acquires it BEFORE
+BeginTx (waiting on it never holds the single pool
+connection, so an outbox replay holding the mutex while
+applying entries to the DB still finishes — acquiring inside
+the transaction would deadlock against that replay) and
+holds it across the disposition, the in-transaction
+generation/fingerprint verify, and Commit itself. A STOP
+append/rewrite arriving in the verify->commit window either
+registers in-flight before verify (ErrBlastSnapshotChanged,
+whole transaction rolls back, engine retries bounded) or
+waits on the guard until after commit (linearizes after the
+decision; the pre-send recheck sees it before any gateway
+call). DB suppression writes need the pool connection the
+transaction already holds, so they likewise cannot land
+between verify and commit. Proven independently of the
+final outcome: a production append launched at the verify
+point is refused, and durable state read after that first
+attempt (before retry) shows the recipient still claimed,
+no send-intent, zero quota reservation, pacing schedule
+unchanged; the retry terminalizes skipped_optout. Blast
+still LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
+(preview/create UI walk) + needs-live-test (real
+send/STOP/LID) owed; no activation claim.

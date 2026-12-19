@@ -1733,7 +1733,30 @@ func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 // commit (round 12): verify runs while the transaction is still
 // open, so state outside the DB (the STOP file outbox) can veto
 // the commit and roll every disposition back.
-func (s *Store) withTxVerify(ctx context.Context, verify func() error, fn func(*sql.Tx) error) error {
+//
+// Round 13 (Instinct on #275): verify-then-commit alone left a
+// window — the STOP file could change after verify returned and
+// before Commit landed, persisting a stale disposition. The
+// optional guard closes it: guard is acquired BEFORE BeginTx
+// (so waiting on it never holds the single pool connection —
+// a STOP replay holding the outbox mutex while applying to the
+// DB can still finish; acquiring it inside the transaction
+// would deadlock against that replay) and held across fn,
+// verify AND Commit, released only after the commit/rollback
+// outcome is durable. A STOP append arriving in the window
+// therefore either registers in-flight before verify (verify
+// refuses, whole transaction rolls back) or waits on the guard
+// until after commit (it linearizes after the decision; the
+// pre-send recheck then sees it). No interleaving persists a
+// decision whose snapshot was already stale at commit time.
+func (s *Store) withTxVerify(ctx context.Context, guard func() (func(), error), verify func() error, fn func(*sql.Tx) error) error {
+	if guard != nil {
+		release, err := guard()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
