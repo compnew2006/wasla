@@ -1297,6 +1297,65 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND is_blocked = 1`,
 	return out, nil
 }
 
+// BlastBlockedPhones returns the subset of candidate phones
+// blocked on one scoped device under the SAME identity rules as
+// the final send decision (round 14, Instinct on #277): a block
+// recorded only on the evidenced linked LID (or in any variant
+// spelling) blocks the phone in preview/create exactly like it
+// blocks at send time — no preview/execution divergence. An
+// unlinked LID block never blocks a phone (no link without
+// evidence), and the block list stays scoped to the one
+// tenant/connection/device.
+func (s *Store) BlastBlockedPhones(ctx context.Context, tenantID, connectionID, deviceID string, phones []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(phones) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT chat_jid FROM chat_device_states
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND is_blocked = 1`,
+		tenantID, connectionID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	blockedKeys := map[string]bool{}
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if k, ok := CanonicalBlastIdentity(jid); ok {
+			blockedKeys[k] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(blockedKeys) == 0 {
+		return out, nil
+	}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, phone := range phones {
+		key, ok := CanonicalBlastIdentity(phone)
+		if !ok {
+			continue
+		}
+		for _, k := range expander.expand([]string{key}) {
+			if blockedKeys[k] {
+				out[phone] = true
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 // GetBlastOptOut returns one tenant-scoped opt-out row.
 func (s *Store) GetBlastOptOut(ctx context.Context, tenantID, phone string) (*BlastOptOut, error) {
 	key, ok := CanonicalBlastIdentity(phone)

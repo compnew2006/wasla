@@ -1485,3 +1485,26 @@ history repair), literal-form binding, runtime union. Blast
 remains LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
 (preview/create UI walk) + needs-live-test (real send/STOP/LID)
 owed; no activation claim.
+
+Round 14 part 2 (Instinct on #277, partial items):
+preview/create and the final send decision now share blocked
+identity rules — BlastBlockedPhones expands each candidate
+through the evidenced identity graph, so a block recorded only
+on the linked LID (any spelling) excludes the candidate in
+preview (reason blocked) and create (skipped_blocked) exactly
+like the send decision refuses it; an unlinked LID block
+excludes nobody and the block list stays scoped to one
+tenant/connection/device. Read-state and last-message-preview
+paths use the same canonical + evidenced-identity matching:
+GetUnreadCounts/GetLastMessagePreviews/GetChatReadState/
+ListChatReadStates match rows stored under the linked LID form
+or variant spellings for the phone chat and vice versa (max
+read seq, manual-unread OR, same message under both forms
+counts once), MarkChatRead/MarkChatUnread write canonical.
+Device cache/read-state scans are canonical-filtered in Go
+because no literal chat_jid predicate can name every stored
+spelling. Acceptance evidence: blast_round14b_test.go (store)
++ blast_round14_test.go (service preview/create parity).
+Blast remains LOCKED behind LITE_BLAST_FEATURE_GATE;
+needs-browser (preview/create UI walk) + needs-live-test
+(real send/STOP/LID) owed; no activation claim.
