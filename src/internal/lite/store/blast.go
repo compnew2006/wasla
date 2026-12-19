@@ -30,6 +30,13 @@ var (
 	// an opt-in NEWER than the opt-out (409): an old CSV attestation
 	// can never silently override a later STOP.
 	ErrBlastOptOutRemovalRefused = errors.New("lite store: blast opt-out removal requires a newer opt-in")
+	// ErrBlastOptOutStillSuppressed marks a removal that deleted
+	// the liftable record(s) while another STOP on an unproven /
+	// ambiguous identity link still blocks the recipient
+	// (round 16): the API must say so explicitly, never a bare
+	// success. DeleteBlastOptOutWithState reports it as state,
+	// not error, because the deletion itself committed.
+	ErrBlastOptOutStillSuppressed = errors.New("lite store: blast opt-out removed but recipient is still suppressed by an unproven identity link")
 	// ErrBlastActorNotSuperAdmin marks a Blast write whose actor is
 	// not an ACTIVE platform super-admin at the instant of the
 	// write transaction (round 5): the role check runs INSIDE the
@@ -1086,13 +1093,27 @@ ON CONFLICT(tenant_id, phone) DO UPDATE SET
 // fresh consent postdates every STOP, and a later redelivery of an
 // old STOP (original time at/before that consent) cannot re-block.
 func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, actorUserID int64) error {
+	_, err := s.DeleteBlastOptOutWithState(ctx, tenantID, phone, actorUserID)
+	return err
+}
+
+// DeleteBlastOptOutWithState is DeleteBlastOptOut plus the
+// post-removal suppression state (round 16): stillSuppressed
+// reports that a STOP record reachable only through an
+// unproven/ambiguous identity link (opt-out row, pending STOP
+// or tombstone on a full-only key) still blocks the recipient
+// after the liftable record(s) were deleted. The deletion
+// commits either way; the caller must surface stillSuppressed
+// explicitly instead of reporting plain success.
+func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone string, actorUserID int64) (bool, error) {
 	defer BeginBlastSuppressionWrite()() // round 10 snapshot guard
 	now := time.Now().UTC()
 	key, ok := CanonicalBlastIdentity(phone)
 	if !ok {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
-	return s.withImmediateTx(ctx, func(tx *sql.Conn) error {
+	stillSuppressed := false
+	err := s.withImmediateTx(ctx, func(tx *sql.Conn) error {
 		if err := requireBlastSuperAdminTx(ctx, tx, actorUserID); err != nil {
 			return err
 		}
@@ -1162,6 +1183,19 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 		if !found || optedInAt <= unix(lastStop) {
 			return ErrBlastOptOutRemovalRefused
 		}
+		// Round 16 mixed state: a STOP on a full-only
+		// (unproven/ambiguous-link) key survives this deletion
+		// and keeps blocking — report it, never bare success.
+		stopRows, err := blastStopRowsTx(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		for _, row := range stopRows {
+			if fullKeySet[row.key] && !keySet[row.key] {
+				stillSuppressed = true
+				break
+			}
+		}
 		for _, stored := range optOutKeys {
 			if _, err := tx.ExecContext(ctx,
 				"DELETE FROM blast_opt_outs WHERE tenant_id = ? AND phone = ?",
@@ -1185,10 +1219,11 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 			TenantID: tenantID, ActorUserID: actorUserID, Action: "opt_out_removed",
 			Detail: map[string]any{"phone": key,
 				"opt_out_at": unixTime(unix(lastStop)), "opted_in_at": unixTime(optedInAt),
-				"opt_in_source": source},
+				"opt_in_source": source, "still_suppressed": stillSuppressed},
 			CreatedAt: now,
 		})
 	})
+	return stillSuppressed, err
 }
 
 func unixTime(sec int64) string { return fromUnix(sec).Format(time.RFC3339) }
@@ -2635,6 +2670,19 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).Scan(&stopped)
 // tombstone stays as history, and the supersede is audited. Returns
 // false when no pending row exists (already finalized).
 func (s *Store) FinalizeBlastOptOutPending(ctx context.Context, tenantID, phoneKey string) (bool, error) {
+	return s.finalizeBlastOptOutPending(ctx, tenantID, phoneKey, true)
+}
+
+// FinalizeBlastOptOutPendingWithoutSupersede finalizes without
+// the newer-consent supersede (round 16): restoring a pre-027
+// unproven candidate pair in both forms — consent recorded on
+// the phone form cannot supersede either form's STOP before
+// the identity is re-proven, so both rows must land.
+func (s *Store) FinalizeBlastOptOutPendingWithoutSupersede(ctx context.Context, tenantID, phoneKey string) (bool, error) {
+	return s.finalizeBlastOptOutPending(ctx, tenantID, phoneKey, false)
+}
+
+func (s *Store) finalizeBlastOptOutPending(ctx context.Context, tenantID, phoneKey string, allowSupersede bool) (bool, error) {
 	defer BeginBlastSuppressionWrite()() // round 10 snapshot guard
 	now := time.Now().UTC()
 	if key, ok := CanonicalBlastIdentity(phoneKey); ok {
@@ -2676,7 +2724,10 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).
 		if err != nil {
 			return err
 		}
-		if latest, _, found, err := blastOptInLatestTx(ctx, tx, tenantID, resolvedKeys); err != nil {
+		if latest, _, found, err := blastOptInLatestTx(ctx, tx, tenantID, resolvedKeys); !allowSupersede {
+			// Round 16 unproven-pair restore: consent never
+			// supersedes, either form (see WithoutSupersede).
+		} else if err != nil {
 			return err
 		} else if found {
 			optedIn := sql.NullInt64{Int64: latest, Valid: true}
