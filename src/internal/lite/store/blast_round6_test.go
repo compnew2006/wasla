@@ -37,7 +37,7 @@ func TestBlastRound6StoreOptOutWriteTxRoleCheck(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrBlastActorNotSuperAdmin)
 	_, err = st.GetBlastOptOut(ctx, tenant.ID, phone)
 	require.ErrorIs(t, err, store.ErrNotFound, "demoted actor add-opt-out writes nothing")
-	stops, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
+	stops, _, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
 	require.NoError(t, err)
 	require.True(t, stops[phone].IsZero(), "no tombstone from a refused add")
 
@@ -97,7 +97,7 @@ func TestBlastRound6StoreSameEventDifferentFingerprintForm(t *testing.T) {
 	_, err = st.FinalizeBlastOptOutPending(ctx, tenant.ID, phone)
 	require.NoError(t, err)
 
-	stops, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
+	stops, _, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
 	require.NoError(t, err)
 	require.Equal(t, t1.Unix(), stops[phone].Unix(),
 		"latest stop is the first instant across fingerprint forms")
@@ -108,7 +108,7 @@ func TestBlastRound6StoreSameEventDifferentFingerprintForm(t *testing.T) {
 		phone, "stop", "::dev-1::"+phone+"@s.whatsapp.net::msg-form-2", "dev-1", "", t2))
 	_, err = st.FinalizeBlastOptOutPending(ctx, tenant.ID, phone)
 	require.NoError(t, err)
-	stops, err = st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
+	stops, _, err = st.BlastLatestStopTimes(ctx, tenant.ID, []string{phone})
 	require.NoError(t, err)
 	require.Equal(t, t2.Unix(), stops[phone].Unix(), "new STOP event stamps its own instant")
 }

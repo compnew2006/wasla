@@ -95,7 +95,7 @@ func TestBlastRound14LIDEvidenceQuality(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, blocked[phoneA] && blocked[phoneB],
 		"LID block blocks both candidate numbers")
-	stops, err := st.BlastLatestStopTimes(ctx, "tnt_x", []string{phoneA, phoneB})
+	stops, _, err := st.BlastLatestStopTimes(ctx, "tnt_x", []string{phoneA, phoneB})
 	require.NoError(t, err)
 	require.Equal(t, int64(1000), stops[phoneA].Unix())
 	require.Equal(t, int64(1000), stops[phoneB].Unix(),

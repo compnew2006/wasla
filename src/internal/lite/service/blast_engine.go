@@ -278,7 +278,7 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 				return
 			}
-			fileStopAt, fileUnresolved, ferr := blastFileSuppressionState(ctx, s.st,
+			fileVerdict, fileUnresolved, ferr := blastFileSuppressionState(ctx, s.st,
 				campaign.TenantID, recipient.Phone, recipient.JID, campaign.ConnectionID, campaign.DeviceID)
 			if ferr != nil {
 				log.Printf("lite blast: STOP outbox read for campaign %s failed; send decision refused (fail-closed): %v", campaign.ID, ferr)
@@ -305,8 +305,9 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				GateOpen:       BlastFeatureGateOpen(),
 				// Merged file STOP (round 4): read at decision
 				// time, blocks even when DB replay is failing.
-				FileStopAt:                 fileStopAt,
+				FileStopAt:                 fileVerdict.liftableAt,
 				FileUnresolvedLID:          fileUnresolved,
+				FileStopUnliftable:         fileVerdict.unliftable,
 				ExpectedSnapshotGeneration: &gen,
 				// Round 13: the commit guard holds the STOP
 				// outbox mutex from before the decision
@@ -379,7 +380,7 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				gen, inFlight := blastStopSnapshotState()
 				// Round 10: one file pass for both halves, inside
 				// the generation-checked snapshot loop.
-				recheckStopAt, recheckUnresolved, ferr := blastFileSuppressionState(ctx, s.st,
+				recheckVerdict, recheckUnresolved, ferr := blastFileSuppressionState(ctx, s.st,
 					campaign.TenantID, recipient.Phone, recipient.JID, campaign.ConnectionID, campaign.DeviceID)
 				if ferr != nil {
 					log.Printf("lite blast: STOP outbox read at pre-send recheck for campaign %s failed; cancelling send (fail-closed): %v", campaign.ID, ferr)
@@ -394,9 +395,10 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				}
 				reason, err = s.st.RecheckBlastSend(ctx, store.BlastRecheckParams{
 					Recipient: recipient, Now: s.now(), Lease: blastSendingLease,
-					GateOpen:          BlastFeatureGateOpen(),
-					FileStopAt:        recheckStopAt,
-					FileUnresolvedLID: recheckUnresolved,
+					GateOpen:           BlastFeatureGateOpen(),
+					FileStopAt:         recheckVerdict.liftableAt,
+					FileUnresolvedLID:  recheckUnresolved,
+					FileStopUnliftable: recheckVerdict.unliftable,
 				})
 				if err != nil || reason != "" {
 					break

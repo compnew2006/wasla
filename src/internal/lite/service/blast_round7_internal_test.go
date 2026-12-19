@@ -54,11 +54,12 @@ func TestBlastRound7NonCanonicalStopIdentityFailClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrBlastStopOutboxUnreadable, "entries read refuses")
 	require.ErrorIs(t, checkBlastStopOutboxDrained(st), ErrBlastStopOutboxUnreadable,
 		"actor drained check refuses")
-	require.ErrorIs(t, blastFileStopTimes(st, tenantID, map[string]time.Time{}),
-		ErrBlastStopOutboxUnreadable, "preview/create stop-times merge refuses")
+	_, _, ferr := blastFileStopVerdicts(ctx, st, tenantID, []string{phone})
+	require.ErrorIs(t, ferr,
+		ErrBlastStopOutboxUnreadable, "preview/create stop verdicts refuse")
 	_, err = blastFileUnresolvedLID(ctx, st, tenantID, "", "1111111111@s.whatsapp.net")
 	require.ErrorIs(t, err, ErrBlastStopOutboxUnreadable, "unresolved-LID check refuses")
-	_, err = blastFileStopForRecipient(st, tenantID, phone, phone+"@s.whatsapp.net", nil)
+	_, err = blastFileStopVerdictForRecipient(ctx, st, tenantID, phone, phone+"@s.whatsapp.net")
 	require.ErrorIs(t, err, ErrBlastStopOutboxUnreadable, "recipient file check refuses")
 	_, err = blastOptedOutConsistent(ctx, st, tenantID, phone, phone+"@s.whatsapp.net")
 	require.ErrorIs(t, err, ErrBlastStopOutboxUnreadable, "away consistent check refuses")
@@ -338,7 +339,7 @@ func TestBlastRound9UnevidencedPairViaPrimaryKeyRejected(t *testing.T) {
 	keys = blastStopOutboxEntry{Key: phone, LID: lid}.entryKeys()
 	require.Equal(t, []string{phone}, keys)
 	// Evidenced pair via primary key still parses and matches.
-	good := `{"tenant_id":"` + tenantID + `","key":"lid:` + lid + `","keyword":"stop","fingerprint":"fp-pk-3","phone":"` + phone + `","link_evidence":true,"device_id":"1111111111@s.whatsapp.net","stopped_at_unix":1700000000}`
+	good := `{"tenant_id":"` + tenantID + `","key":"lid:` + lid + `","keyword":"stop","fingerprint":"fp-pk-3","phone":"` + phone + `","link_evidence":true,"link_evidence_version":1,"device_id":"1111111111@s.whatsapp.net","stopped_at_unix":1700000000}`
 	entry, ok := parseBlastStopOutboxLine(good)
 	require.True(t, ok, "evidenced pair parses")
 	require.ElementsMatch(t, []string{"lid:" + lid, phone}, entry.entryKeys())

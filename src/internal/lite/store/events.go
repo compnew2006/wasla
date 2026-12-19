@@ -167,25 +167,41 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 			merged.IsUnreadCandidate = true
 		}
 		merged.UpdatedAt = unix(now)
-		// Evidence verdict merge: a copy carrying sender-alt
-		// re-judges the pair; a rejected verdict is sticky
-		// against alt-less copies of the same pair; otherwise
-		// the merged forms are judged fresh (a new incoming
-		// consistent copy re-proves a legacy unknown row).
+		// Evidence verdict merge (round 15, one classification
+		// rule): the verdict is judged from the CURRENT event's
+		// own addressing only — an update never inherits stored
+		// sender/sender-alt addresses to classify the merged row
+		// proven. Transition INTO proven (1) requires this event
+		// itself to carry full, consistent evidence (the same
+		// consistency rule the STOP parser applies); an
+		// incomplete-evidence update leaves an unknown legacy
+		// row unknown (0, precautionary candidate only). A
+		// conflicting copy rejects (-1); a rejected verdict is
+		// sticky against alt-less copies (omitting the
+		// conflicting alt is not new evidence — only an
+		// alt-carrying consistent copy re-judges). A verdict
+		// already proven by an earlier full-evidence event is
+		// not erased by an incomplete copy, which neither
+		// proves nor disproves the pair.
 		switch {
-		case msg.SenderAltJID != "":
-			merged.PairEvidence = pairEvidenceVerdict(merged.ChatJID, merged.SenderJID, msg.SenderAltJID, merged.IsFromMe)
-		case existing.PairEvidence == -1 &&
-			merged.ChatJID == existing.ChatJID && merged.SenderJID == existing.SenderJID:
+		case msg.PairEvidence == -1:
 			merged.PairEvidence = -1
+		case existing.PairEvidence == -1 && msg.SenderAltJID == "":
+			merged.PairEvidence = -1
+		case msg.PairEvidence == 1:
+			merged.PairEvidence = 1
+		case existing.PairEvidence == 1:
+			merged.PairEvidence = 1
 		default:
-			merged.PairEvidence = pairEvidenceVerdict(merged.ChatJID, merged.SenderJID, "", merged.IsFromMe)
+			merged.PairEvidence = 0
 		}
-		// Round 11: an update that removes or replaces the
-		// stored addressing pair is an identity-link change
+		// Round 11/15: an update that removes, replaces, or
+		// reclassifies the stored addressing pair (proven or
+		// precautionary candidate) is an identity-link change
 		// even when the incoming row carries no pair itself —
 		// register before the UPDATE, finish after commit.
-		if reg != nil && cachedPairKeys(*existing) != cachedPairKeys(merged) {
+		if reg != nil && (cachedCandidatePairKeys(*existing) != cachedCandidatePairKeys(merged) ||
+			existing.PairEvidence != merged.PairEvidence) {
 			reg.ensure()
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -208,7 +224,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 		return merged, nil
 	}
 
-	if reg != nil && msg.PairEvidence == 1 {
+	if reg != nil && cachedCandidatePairKeys(msg) != "" {
 		reg.ensure()
 	}
 	// New row: the next global seq.

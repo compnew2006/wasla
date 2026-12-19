@@ -1602,3 +1602,57 @@ does not lift; legacy wrong link makes nobody eligible).
 Blast remains LOCKED behind LITE_BLAST_FEATURE_GATE;
 needs-browser (preview/create UI walk) + needs-live-test
 (real send/STOP/LID) owed; no activation claim.
+
+Round 15 (Instinct on #282; not accepted for activation,
+merge CI 5/5, link-evidence provenance source not fully
+closed): one classification rule governs every unproven
+phone<->LID candidate — it expands suppression fail-closed
+and does nothing else. (1) Legacy cache: unknown-provenance
+cached pairs (pair_evidence=0, pre-027) now load into the
+identity expander as unproven candidates, so a block/STOP on
+the LID binds the candidate phone in preview/create/send
+decision (previously excluded even from block matching);
+they still never resolve identity (BlastPhoneForLID) or lift
+the unresolved-LID pause. Cached-row updates are judged from
+the current event's own chat/sender/sender-alt only:
+transition into proven (pair_evidence=1) requires that event
+itself to carry full, consistent evidence under the STOP
+parser's rule — inherited stored addresses never classify a
+row proven; an incomplete-evidence update leaves an unknown
+row unknown, a conflicting copy rejects (-1, sticky against
+alt-less copies), and a verdict proven by an earlier
+full-evidence event is not erased by an incomplete copy.
+Candidate-pair creation/removal/reclassification registers
+under the suppression snapshot guard. (2) STOP lift:
+identity key sets split full (every candidate form,
+suppression expansion only) vs resolved (seed + proven
+unambiguous hops). A STOP naming a full-only key is
+unliftable — a newer opt-in on a candidate phone does not
+lift it in preview/create (BlastLatestStopTimes unliftable
+set + file verdicts), engine decision/recheck
+(FileStopUnliftable), watcher/away merged reads, pending
+STOP supersede, or opt-out removal (present but 409); across
+a proven link the same strictly-newer consent lifts exactly
+as before. (3) Pre-027 STOP file restore: current writers
+stamp link_evidence_version on an evidenced pair; a record
+without that stamp keeps its STOP, scope (both forms bind)
+and original instant across upgrade/restore/replay, but its
+pair is an unproven candidate — replay learns it with
+LinkBlastLIDUnproven (never downgrading an evidenced row),
+identityPair refuses it, the unresolved-LID pause stands,
+and consent does not transfer, until a new evidenced event
+re-proves the pair. Acceptance evidence: blast_round15
+tests in store (legacy-candidate block/latest-STOP/
+unliftable, incomplete update stays 0 then full evidence
+re-proves, consent lift only across proven identity incl.
+pending supersede) and service (legacy-candidate LID block
+preview/create parity, unproven-link STOP stands in
+preview/create/engine send decision with fake sender while
+proven-link newer consent sends, pre-027 file restore
+before/after drain + re-proof). Blast remains LOCKED
+behind LITE_BLAST_FEATURE_GATE (default off);
+needs-browser (preview/create UI walk with token/device
+pair — no live browser available in this context; the
+isolated API/service alternative above was executed instead,
+browser walk NOT claimed) + needs-live-test (real
+send/STOP/LID) owed; no activation claim.

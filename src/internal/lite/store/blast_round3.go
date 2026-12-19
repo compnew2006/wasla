@@ -203,25 +203,31 @@ func loadBlastIdentityExpander(ctx context.Context, ex blastQuerier, tenantID st
 	for _, link := range links {
 		add(link.phone, link.lid, link.proven)
 	}
-	// Proven cached pairs only (pair_evidence=1, the ingest
-	// verdict): a rejected/conflicting event (-1), an outgoing
-	// row, and a pre-027 unknown-provenance row (0) are never
-	// link evidence at read time either — one rule ingest->cache.
+	// Cached pairs by ingest verdict: proven rows
+	// (pair_evidence=1) are link evidence; unknown-provenance
+	// rows (0 — pre-027 legacy pairs whose source event was
+	// never judged) are precautionary candidates that expand
+	// suppression fail-closed but never resolve identity or
+	// transfer consent (round 15). A rejected/conflicting
+	// event (-1) and outgoing rows are never pair candidates
+	// at read time either — one rule ingest->cache.
 	rows, err := ex.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid, sender_alt_jid FROM cached_messages
-WHERE tenant_id = ? AND is_from_me = 0 AND pair_evidence = 1`, tenantID)
+SELECT DISTINCT chat_jid, sender_jid, sender_alt_jid, pair_evidence FROM cached_messages
+WHERE tenant_id = ? AND is_from_me = 0 AND pair_evidence IN (0, 1)`, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var chat, sender, senderAlt string
-		if err := rows.Scan(&chat, &sender, &senderAlt); err != nil {
+		var verdict int64
+		if err := rows.Scan(&chat, &sender, &senderAlt, &verdict); err != nil {
 			return nil, err
 		}
-		// Proven row: exactly one phone + one LID across
-		// chat/sender/sender-alt (the verdict guaranteed it;
-		// re-derive defensively).
+		// Candidate row: exactly one phone + one LID across
+		// chat/sender/sender-alt (the verdict guaranteed it for
+		// proven rows; re-derive defensively for unknown rows —
+		// conflicting legacy forms name nobody).
 		var phone, lid string
 		consistent := true
 		for _, jid := range []string{chat, sender, senderAlt} {
@@ -242,7 +248,7 @@ WHERE tenant_id = ? AND is_from_me = 0 AND pair_evidence = 1`, tenantID)
 			}
 		}
 		if consistent && phone != "" && lid != "" {
-			add(phone, lid, true)
+			add(phone, lid, verdict == 1)
 		}
 	}
 	return e, rows.Err()
@@ -300,7 +306,11 @@ func (e *blastIdentityExpander) expandResolved(keys []string) []string {
 	for _, k := range keys {
 		add(k)
 	}
-	for _, k := range keys {
+	// Transitive closure over proven unambiguous hops only: an
+	// unproven or ambiguous hop is never crossed, so consent
+	// recorded on one side can never lift a STOP on the other.
+	for i := 0; i < len(out); i++ {
+		k := out[i]
 		if strings.HasPrefix(k, "lid:") {
 			lid := strings.TrimPrefix(k, "lid:")
 			if phones := e.byLID[lid]; len(phones) == 1 && len(e.byPhone[phones[0]]) == 1 &&
@@ -330,6 +340,19 @@ func (e *blastIdentityExpander) resolvedLIDPhone(lid string) (string, bool) {
 }
 
 func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
+	full, _, err := blastIdentityKeySetsTx(ctx, ex, tenantID, phone, jid)
+	return full, err
+}
+
+// blastIdentityKeySetsTx returns BOTH identity key sets for a
+// recipient (round 15, one classification rule): full — every
+// candidate form, unproven/ambiguous links included, used ONLY
+// to expand suppression fail-closed (block/STOP matching); and
+// resolved — the seed plus proven unambiguous hops only, the
+// only set across which identity is resolved or consent can
+// lift a STOP. A STOP naming a full-only key blocks regardless
+// of any opt-in recorded on a candidate form.
+func blastIdentityKeySetsTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) (full, resolved []string, err error) {
 	var keys []string
 	if primary, ok := CanonicalBlastIdentity(phone); ok {
 		keys = append(keys, primary)
@@ -341,9 +364,16 @@ func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, 
 	}
 	expander, err := loadBlastIdentityExpander(ctx, ex, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return expander.expand(keys), nil
+	return expander.expand(keys), expander.expandResolved(keys), nil
+}
+
+// BlastIdentityKeySets is blastIdentityKeySetsTx for callers
+// merging non-DB suppression records (the STOP file outbox)
+// under the same full/resolved classification.
+func (s *Store) BlastIdentityKeySets(ctx context.Context, tenantID, phone, jid string) (full, resolved []string, err error) {
+	return blastIdentityKeySetsTx(ctx, s.db, tenantID, phone, jid)
 }
 
 // BlastIdentityKeys is blastIdentityKeysTx for callers merging
@@ -463,17 +493,24 @@ func blastLatestStopTx(ctx context.Context, ex blastQuerier, tenantID string, ke
 }
 
 // BlastLatestStopTimes returns, per phone, the latest STOP instant
-// naming that phone directly or via a linked LID key — opt-out row,
-// pending STOP (original message time), and tombstone combined.
-// Preview/creation compare each row's opt_in_at against it: the last
-// STOP wins unless the attestation is strictly newer, even when the
-// opt-out row itself was lifted, and a redelivered OLD stop (its
-// original time at/before a newer attestation) never re-blocks.
-func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phones []string) (map[string]time.Time, error) {
+// naming that phone directly or via any candidate identity key —
+// opt-out row, pending STOP (original message time), and tombstone
+// combined — plus, per phone, whether a STOP names a key reachable
+// ONLY through an unproven or ambiguous link (round 15): such a
+// STOP binds suppression fail-closed and a newer opt-in recorded
+// on the candidate phone does NOT lift it; only a proven,
+// unambiguous identity lets consent transfer. Preview/creation
+// compare each row's opt_in_at against the instant for liftable
+// STOPs (the last STOP wins unless the attestation is strictly
+// newer, even when the opt-out row itself was lifted, and a
+// redelivered OLD stop never re-blocks past a newer attestation)
+// and exclude unliftable phones outright.
+func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phones []string) (map[string]time.Time, map[string]bool, error) {
 	out := map[string]time.Time{}
+	unliftable := map[string]bool{}
 	stopRows, err := blastStopRowsTx(ctx, s.db, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	latestByKey := map[string]int64{}
 	for _, row := range stopRows {
@@ -481,39 +518,32 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 			latestByKey[row.key] = row.at
 		}
 	}
-	for start := 0; start < len(phones); start += 400 {
-		end := min(start+400, len(phones))
-		chunk := phones[start:end]
-		// Direct keys: row + pending + tombstone, canonical-matched.
-		for _, ph := range chunk {
-			if at, ok := latestByKey[ph]; ok {
-				if t := fromUnix(at); t.After(out[ph]) {
-					out[ph] = t
-				}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, ph := range phones {
+		resolved := map[string]bool{}
+		for _, k := range expander.expandResolved([]string{ph}) {
+			resolved[k] = true
+		}
+		// Every expanded key (linked LID and, under ambiguity,
+		// co-candidate phones): preview/create must see the same
+		// latest STOP the send decision's identity expansion sees.
+		for _, k := range expander.expand([]string{ph}) {
+			at, ok := latestByKey[k]
+			if !ok {
+				continue
 			}
-		}
-		// Linked-LID keys for the same chunk (round 14: evidenced
-		// identity expander, canonical on every side, no literal
-		// LIKE pre-filter — bare/variant stored pairs bind too).
-		expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		for _, ph := range chunk {
-			// Every expanded key (linked LID and, under
-			// ambiguity, co-candidate phones): preview/create
-			// must see the same latest STOP the send decision's
-			// identity expansion sees.
-			for _, k := range expander.expand([]string{ph}) {
-				if at, ok := latestByKey[k]; ok {
-					if t := fromUnix(at); t.After(out[ph]) {
-						out[ph] = t
-					}
-				}
+			if t := fromUnix(at); t.After(out[ph]) {
+				out[ph] = t
+			}
+			if !resolved[k] {
+				unliftable[ph] = true
 			}
 		}
 	}
-	return out, nil
+	return out, unliftable, nil
 }
 
 // LatestBlastOptInAt returns the latest recorded consent instant

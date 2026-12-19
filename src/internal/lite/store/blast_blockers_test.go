@@ -279,7 +279,7 @@ func TestBlastStopOutboxAndLIDLink(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "966500000001", phone)
 	// Preview path sees it too (latest STOP instant per phone).
-	stopTimes, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{"966500000001", "966500000002"})
+	stopTimes, _, err := st.BlastLatestStopTimes(ctx, tenant.ID, []string{"966500000001", "966500000002"})
 	require.NoError(t, err)
 	require.False(t, stopTimes["966500000001"].IsZero())
 	require.True(t, stopTimes["966500000002"].IsZero())
