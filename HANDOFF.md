@@ -1541,3 +1541,27 @@ STOP addressing vs consistent SenderAlt). Blast remains
 LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
 (preview/create UI walk) + needs-live-test (real
 send/STOP/LID) owed; no activation claim.
+
+Round 14 follow-up 2 (Instinct on #279; linked-LID block
+parity accepted conditional on identity-link validity, Blast
+closed): read-state determinism. MarkChatRead now clears
+manual_unread (and advances last_read_seq) on every linked
+form's stored read-state row — phone, LID and variant
+spellings — for the one tenant/user/connection/device, in a
+single transaction with the canonical upsert, so clearing
+the mark from any form zeroes the unread counter for all
+forms. Duplicate-copy counting rule, documented in
+GetUnreadCounts: copies of one message under linked forms
+are one message, unread only when EVERY copy is past the
+read cursor (min copy seq > cursor; a copy at/before the
+cursor means the user has seen it and a later re-cached copy
+does not revive it), with the same all-copies rule for the
+no-read-row user-creation threshold — deterministic in the
+copy set, independent of row order. Acceptance evidence:
+blast_round14d_test.go (straddling duplicates in both
+insertion orders give the same count, preview stable across
+forms, clear via phone form and via LID form both zero both
+counters). Blast remains LOCKED behind
+LITE_BLAST_FEATURE_GATE; needs-browser (preview/create UI
+walk) + needs-live-test (real send/STOP/LID) owed; no
+activation claim.
