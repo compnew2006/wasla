@@ -1712,3 +1712,55 @@ pair — no live browser available in this context; the
 isolated API/service alternative above was executed instead,
 browser walk NOT claimed) + needs-live-test (real
 send/STOP/LID) owed; no activation claim.
+
+Round 17 (Instinct on #284; partially accepted, merge CI
+5/5, Blast closed): (1) File-side resolution now applies the
+same rule as the DB path — proven AND unambiguous in BOTH
+directions against current DB state. The STOP-outbox device
+check no longer skips a current-version evidenced pair
+unconditionally: BlastPairUnambiguousInDB verifies no
+competing candidate (another phone for the LID, or another
+LID for the phone; unproven candidates count) was learned
+after the file was written, and the file STOP verdict demotes
+a competed pair to unliftable the same way. A competing link
+keeps the device pause and consent cannot lift, in the file
+path exactly as the drained DB record judges — file and DB
+resolution never disagree. (2) Opt-out removal warning is
+honest: the file-side refusal (removed:false) now says the
+record was NOT removed and nothing was deleted, instead of
+claiming a deletion; mixed DB removal keeps its
+removed:true warning. HTTP tests cover normal removal
+(200 JSON {removed:true, still_suppressed:false}), mixed DB
+removal (409 still_suppressed, round-16 test strengthened),
+and file-side refusal (409 {removed:false,
+still_suppressed:true} + honest warning + record still
+listed). (3) Pinned-UI compatibility verified from source
+(Gowa-Lite 7873354): deleteBlastOptOut awaited the DELETE
+and ignored the body and axios resolves any 2xx, so the
+204->200 JSON change itself was compatible; but 409
+still-suppressed rejected into a generic error toast (code
+missing from the F-11 catalogue) with no list invalidation
+even when the record WAS removed. Fixed in Gowa-Lite source
+(PR #56, merge 8a167cd): ApiError carries structured error
+results, deleteBlastOptOut returns the removal outcome for
+200 and 409 alike, the panel toasts removed-but-still-
+suppressed vs nothing-removed honestly (AR+EN) and always
+refetches; pin rebuilt to Lite@8a167cd via
+scripts/rebuild-lite-ui.sh (no manual dist edits). UI
+verification: tsc lint clean, build ok, npm test 1344/1344.
+(4) Previously unverified, now isolated tests: crash/failure
+between phone-row and LID-row saves during pre-027 STOP
+restore (trigger-aborted LID insert; entry kept, suppression
++ pause never lapse, close/reopen loses nothing, recovery
+completes both rows scope+instant) and a real upgrade from
+a 025-stamped database (025-era schema, 027 columns absent)
+carrying STOP data through 026 to current (scope union
+repaired, pending union preserved, phone STOP untouched,
+026/027 stamps applied). Preview->create isolated API
+alternative already covered (preview token + connection_id/
+device_id pair + create in handler blast tests). Blast
+remains LOCKED behind LITE_BLAST_FEATURE_GATE (default
+off); needs-browser (preview/create UI walk with token/
+device pair — no live browser in this context, browser walk
+NOT claimed) + needs-live-test (real send/STOP/LID) owed;
+no activation claim.
