@@ -1458,3 +1458,30 @@ after migration 025 (run twice). Blast still LOCKED behind
 LITE_BLAST_FEATURE_GATE; needs-browser (preview/create UI
 walk) + needs-live-test (real send/STOP/LID) owed; no
 activation claim.
+
+Round 14 part 1 (Instinct on #277, main blocker): STOP scope is
+now unioned at every merge point. Migration 025's keyed merge
+keeps the union of merged records' device/connection scopes
+(latest STOP wins by timing only; differing device scopes union
+to tenant-wide '', the fail-closed superset the unresolved-LID
+pause treats as every device — the single scope column cannot
+name a device set, so a two-device union also pauses a third
+device until the link is learned or an operator reviews; that
+over-pause is deliberate and fail-closed). Migration 026
+re-runs the canonical backfill and repairs scopes already
+narrowed by the pre-fix 025 from blast_stop_history tombstones
+(widening only). Runtime repeat STOPs (AddBlastOptOut, pending
+record, finalize) union scope identically, including a late
+older STOP. Literal LID pre-filters are gone: one evidenced
+identity expander (blast_lid_links + cached addressing pairs,
+canonical on every side, no LIKE pre-filter) backs identity
+keys, BlastPhoneForLID, latest-STOP and unresolved-LID;
+unresolved-LID canonicalizes stored STOP keys before filtering,
+so 'lid:<lid>', '<lid>@lid' and '<lid>:4@lid' all bind.
+Acceptance evidence: blast_round14_test.go migration collision
+(older tenant-wide + newer dev-1 stays tenant-wide, latest
+timing; pending dev-2+dev-1 union; same-device unchanged;
+history repair), literal-form binding, runtime union. Blast
+remains LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
+(preview/create UI walk) + needs-live-test (real send/STOP/LID)
+owed; no activation claim.

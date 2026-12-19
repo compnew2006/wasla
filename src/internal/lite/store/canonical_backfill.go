@@ -54,6 +54,15 @@ func backfillCanonicalAddressForms(tx *sql.Tx) error {
 	return nil
 }
 
+func tableExists(tx *sql.Tx, table string) bool {
+	var exists int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'table' AND name = ?`, table).Scan(&exists); err != nil {
+		return false
+	}
+	return exists > 0
+}
+
 func backfillBlastLIDLinks(tx *sql.Tx) error {
 	rows, err := tx.Query(`SELECT tenant_id, phone, lid, created_at FROM blast_lid_links`)
 	if err != nil {
@@ -104,8 +113,15 @@ func backfillBlastLIDLinks(tx *sql.Tx) error {
 // table: groups naming one canonical key merge to the row with
 // the greatest stamp (latest STOP / latest consent), rewritten
 // under the canonical key; groups already canonical are
-// untouched.
-func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []string) error {
+// untouched. Round 14 (Instinct on #277): when unionScope is set
+// (STOP tables), the merged row keeps the UNION of every merged
+// record's device/connection scope — the latest STOP wins by
+// timing, but an older tenant-wide (” scope) or other-device
+// STOP is never narrowed by a newer narrower one. Differing
+// device scopes union to the tenant-wide ” scope (the single
+// scope column cannot name a set; ” is the fail-closed superset
+// the unresolved-LID pause already treats as every device).
+func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []string, unionScope bool) error {
 	rows, err := tx.Query(`SELECT ` + strings.Join(columns, ", ") + ` FROM ` + table)
 	if err != nil {
 		return err
@@ -128,7 +144,7 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 		return err
 	}
 	_ = rows.Close()
-	tenantIdx, keyIdx, stampIdx := -1, -1, -1
+	tenantIdx, keyIdx, stampIdx, deviceIdx, connectionIdx := -1, -1, -1, -1, -1
 	for i, c := range columns {
 		switch c {
 		case "tenant_id":
@@ -137,12 +153,17 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 			keyIdx = i
 		case stampCol:
 			stampIdx = i
+		case "device_id":
+			deviceIdx = i
+		case "connection_id":
+			connectionIdx = i
 		}
 	}
 	type group struct {
 		winner  []any
 		variant bool
 		keys    []string
+		scopes  map[[2]string]bool
 	}
 	groups := map[string]*group{}
 	var order []string
@@ -164,6 +185,14 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 			g.variant = true
 		}
 		g.keys = append(g.keys, key)
+		if unionScope && deviceIdx >= 0 {
+			if g.scopes == nil {
+				g.scopes = map[[2]string]bool{}
+			}
+			device, _ := vals[deviceIdx].(string)
+			connection, _ := vals[connectionIdx].(string)
+			g.scopes[[2]string{device, connection}] = true
+		}
 		if g.winner == nil || asInt64(vals[stampIdx]) > asInt64(g.winner[stampIdx]) {
 			cp := make([]any, len(vals))
 			copy(cp, vals)
@@ -175,6 +204,11 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 		g := groups[gid]
 		if !g.variant {
 			continue
+		}
+		if unionScope && deviceIdx >= 0 && len(g.scopes) > 0 {
+			device, connection := unionStopScope(g.scopes)
+			g.winner[deviceIdx] = device
+			g.winner[connectionIdx] = connection
 		}
 		tenant, _ := g.winner[tenantIdx].(string)
 		for _, key := range g.keys {
@@ -196,6 +230,18 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 	return nil
 }
 
+// unionStopScope unions STOP device scopes: any tenant-wide
+// (”) scope, or more than one distinct device scope, unions to
+// tenant-wide ”; a single device scope stays itself.
+func unionStopScope(scopes map[[2]string]bool) (string, string) {
+	if len(scopes) == 1 {
+		for scope := range scopes {
+			return scope[0], scope[1]
+		}
+	}
+	return "", ""
+}
+
 func asInt64(v any) int64 {
 	switch n := v.(type) {
 	case int64:
@@ -209,20 +255,20 @@ func asInt64(v any) int64 {
 func backfillBlastOptOuts(tx *sql.Tx) error {
 	return backfillKeyedRows(tx, "blast_opt_outs", "phone", "created_at",
 		[]string{"tenant_id", "phone", "source", "keyword", "reason",
-			"created_at", "device_id", "connection_id"})
+			"created_at", "device_id", "connection_id"}, true)
 }
 
 func backfillBlastOptIns(tx *sql.Tx) error {
 	return backfillKeyedRows(tx, "blast_opt_ins", "phone", "opted_in_at",
 		[]string{"tenant_id", "phone", "source", "opted_in_at", "recorded_by",
 			"created_at", "updated_at", "device_id", "connection_id",
-			"csv_row_hash", "uploaded_at"})
+			"csv_row_hash", "uploaded_at"}, false)
 }
 
 func backfillBlastOptOutPending(tx *sql.Tx) error {
 	return backfillKeyedRows(tx, "blast_opt_out_pending", "phone_key", "stopped_at",
 		[]string{"tenant_id", "phone_key", "keyword", "fingerprint",
-			"created_at", "device_id", "connection_id", "stopped_at"})
+			"created_at", "device_id", "connection_id", "stopped_at"}, true)
 }
 
 func backfillBlastStopHistory(tx *sql.Tx) error {
@@ -656,6 +702,105 @@ func backfillReadStates(tx *sql.Tx) error {
 			WHERE connection_id = ? AND user_id = ? AND device_id = ? AND chat_jid = ?`,
 			r.conn, r.userID, r.device, r.chat); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// repairStopScopesAndBackfill is migration 026 (round 14): a
+// database that already ran the pre-fix migration 025 may have
+// merged STOP records keeping only the newest scope. The STOP
+// tombstone history retains every STOP's device/connection, so
+// the union scope is recoverable: re-run the canonical backfill
+// (idempotent; also canonicalizes variant rows written since
+// 025), then widen each surviving opt-out/pending row's scope to
+// the union of its own scope and every history scope naming the
+// same canonical key. Widening is fail-closed only (” pauses
+// every device for an unresolved LID until link/operator
+// review); it never narrows and never creates a STOP row.
+func repairStopScopesAndBackfill(tx *sql.Tx) error {
+	if err := backfillCanonicalAddressForms(tx); err != nil {
+		return err
+	}
+	if !tableExists(tx, "blast_stop_history") {
+		return nil
+	}
+	type scopeKey struct{ tenant, key string }
+	historyScopes := map[scopeKey]map[[2]string]bool{}
+	rows, err := tx.Query(
+		"SELECT tenant_id, phone_key, device_id, connection_id FROM blast_stop_history")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var tenant, stored, device, connection string
+		if err := rows.Scan(&tenant, &stored, &device, &connection); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		key, ok := CanonicalBlastIdentity(stored)
+		if !ok {
+			continue
+		}
+		sk := scopeKey{tenant, key}
+		if historyScopes[sk] == nil {
+			historyScopes[sk] = map[[2]string]bool{}
+		}
+		historyScopes[sk][[2]string{device, connection}] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	for _, table := range []struct{ name, keyCol string }{
+		{"blast_opt_outs", "phone"},
+		{"blast_opt_out_pending", "phone_key"},
+	} {
+		if !tableExists(tx, table.name) {
+			continue
+		}
+		trows, err := tx.Query(`SELECT tenant_id, ` + table.keyCol +
+			`, device_id, connection_id FROM ` + table.name)
+		if err != nil {
+			return err
+		}
+		type rowScope struct {
+			tenant, stored, device, connection string
+		}
+		var existing []rowScope
+		for trows.Next() {
+			var r rowScope
+			if err := trows.Scan(&r.tenant, &r.stored, &r.device, &r.connection); err != nil {
+				_ = trows.Close()
+				return err
+			}
+			existing = append(existing, r)
+		}
+		if err := trows.Err(); err != nil {
+			_ = trows.Close()
+			return err
+		}
+		_ = trows.Close()
+		for _, r := range existing {
+			key, ok := CanonicalBlastIdentity(r.stored)
+			if !ok {
+				continue
+			}
+			scopes := map[[2]string]bool{{r.device, r.connection}: true}
+			for scope := range historyScopes[scopeKey{r.tenant, key}] {
+				scopes[scope] = true
+			}
+			device, connection := unionStopScope(scopes)
+			if device == r.device && connection == r.connection {
+				continue
+			}
+			if _, err := tx.Exec(`UPDATE `+table.name+`
+				SET device_id = ?, connection_id = ?
+				WHERE tenant_id = ? AND `+table.keyCol+` = ?`,
+				device, connection, r.tenant, r.stored); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

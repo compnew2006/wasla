@@ -130,125 +130,115 @@ func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 	return out, rows.Err()
 }
 
-func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
-	seen := map[string]bool{}
-	var keys []string
-	add := func(k string) {
-		if k != "" && !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
+// blastIdentityExpander is the tenant's evidenced phone<->LID
+// identity graph (blast_lid_links + cached addressing pairs),
+// loaded once and canonicalized on every side (round 14: no
+// literal LIKE pre-filter — a pair stored bare ("9665…",
+// "<lid>") or in any variant spelling expands exactly like a
+// canonical JID pair; only evidenced pairs expand, never a
+// guess).
+type blastIdentityExpander struct {
+	byPhone map[string][]string // phone -> lid digits
+	byLID   map[string][]string // lid digits -> phones
+}
+
+func loadBlastIdentityExpander(ctx context.Context, ex blastQuerier, tenantID string) (*blastIdentityExpander, error) {
+	e := &blastIdentityExpander{
+		byPhone: map[string][]string{},
+		byLID:   map[string][]string{},
 	}
-	primary, _ := CanonicalBlastIdentity(phone)
-	add(primary)
-	if jid != "" {
-		if k, ok := CanonicalBlastIdentity(jid); ok {
-			add(k)
+	add := func(phone, lid string) {
+		for _, existing := range e.byPhone[phone] {
+			if existing == lid {
+				return
+			}
 		}
-	}
-	// Linked LIDs for the phone form, and the linked phone for a
-	// LID form.
-	var phones, lids []string
-	for _, k := range keys {
-		if strings.HasPrefix(k, "lid:") {
-			lids = append(lids, strings.TrimPrefix(k, "lid:"))
-		} else {
-			phones = append(phones, k)
-		}
+		e.byPhone[phone] = append(e.byPhone[phone], lid)
+		e.byLID[lid] = append(e.byLID[lid], phone)
 	}
 	links, err := blastLIDLinksTx(ctx, ex, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	for _, ph := range phones {
-		for _, link := range links {
-			if link.phone == ph {
-				add("lid:" + link.lid)
-			}
-		}
-		// Cached addressing pairs: a chat/sender pair where one side
-		// is this phone JID and the other is a @lid names the same
-		// person.
-		// Round 12: stored addressing forms vary ("+966…:3@…",
-		// "00966…@…", AD suffixes) — match by suffix pattern and
-		// canonical-filter in Go, so a form difference can never
-		// change the suppression match. The LIKE is a coarse
-		// pre-filter only; the canonical equality decides.
-		crows, err := ex.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
-  AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid') LIMIT 200`,
-			tenantID, "%"+ph+"%@s.whatsapp.net", "%"+ph+"%@s.whatsapp.net")
-		if err != nil {
-			return nil, err
-		}
-		for crows.Next() {
-			var chat, sender string
-			if err := crows.Scan(&chat, &sender); err != nil {
-				_ = crows.Close()
-				return nil, err
-			}
-			chatKey, _ := CanonicalBlastIdentity(chat)
-			senderKey, _ := CanonicalBlastIdentity(sender)
-			if chatKey != ph && senderKey != ph {
-				continue
-			}
-			for _, k := range []string{chatKey, senderKey} {
-				if strings.HasPrefix(k, "lid:") {
-					add(k)
-				}
-			}
-		}
-		if err := crows.Err(); err != nil {
-			_ = crows.Close()
-			return nil, err
-		}
-		_ = crows.Close()
+	for _, link := range links {
+		add(link.phone, link.lid)
 	}
-	for _, lid := range lids {
-		// Cached addressing pairs, reverse direction (round 4):
-		// a LID chat whose cached messages pair it with a phone
-		// JID names that phone even before a blast_lid_links row
-		// exists — the same identity preview/create/send/away all
-		// resolve, so a phone-keyed STOP blocks the LID chat's
-		// away reply and vice versa.
-		crows, err := ex.QueryContext(ctx, `
+	rows, err := ex.QueryContext(ctx, `
 SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
-  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net') LIMIT 200`,
-			tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
-		if err != nil {
+WHERE tenant_id = ?`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var chat, sender string
+		if err := rows.Scan(&chat, &sender); err != nil {
 			return nil, err
 		}
-		for crows.Next() {
-			var chat, sender string
-			if err := crows.Scan(&chat, &sender); err != nil {
-				_ = crows.Close()
-				return nil, err
-			}
-			chatKey, _ := CanonicalBlastIdentity(chat)
-			senderKey, _ := CanonicalBlastIdentity(sender)
-			if chatKey != "lid:"+lid && senderKey != "lid:"+lid {
-				continue
-			}
-			for _, k := range []string{chatKey, senderKey} {
-				if k != "" && !strings.HasPrefix(k, "lid:") {
-					add(k)
-				}
-			}
+		chatKey, chatOK := CanonicalBlastIdentity(chat)
+		senderKey, senderOK := CanonicalBlastIdentity(sender)
+		if !chatOK || !senderOK {
+			continue
 		}
-		if err := crows.Err(); err != nil {
-			_ = crows.Close()
-			return nil, err
+		chatLID := strings.HasPrefix(chatKey, "lid:")
+		senderLID := strings.HasPrefix(senderKey, "lid:")
+		if chatLID == senderLID {
+			continue // not a phone<->LID pair
 		}
-		_ = crows.Close()
-		for _, link := range links {
-			if link.lid == lid {
-				add(link.phone)
+		if chatLID {
+			add(senderKey, strings.TrimPrefix(chatKey, "lid:"))
+		} else {
+			add(chatKey, strings.TrimPrefix(senderKey, "lid:"))
+		}
+	}
+	return e, rows.Err()
+}
+
+// expand returns every identity key naming the same person as
+// the given canonical keys (the keys themselves plus evidenced
+// linked forms, one hop in each direction — the same expansion
+// preview/create/send/away share).
+func (e *blastIdentityExpander) expand(keys []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for _, k := range keys {
+		add(k)
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(k, "lid:") {
+			for _, phone := range e.byLID[strings.TrimPrefix(k, "lid:")] {
+				add(phone)
+			}
+		} else {
+			for _, lid := range e.byPhone[k] {
+				add("lid:" + lid)
 			}
 		}
 	}
-	return keys, nil
+	return out
+}
+
+func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
+	var keys []string
+	if primary, ok := CanonicalBlastIdentity(phone); ok {
+		keys = append(keys, primary)
+	}
+	if jid != "" {
+		if k, ok := CanonicalBlastIdentity(jid); ok {
+			keys = append(keys, k)
+		}
+	}
+	expander, err := loadBlastIdentityExpander(ctx, ex, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return expander.expand(keys), nil
 }
 
 // BlastIdentityKeys is blastIdentityKeysTx for callers merging
@@ -397,70 +387,19 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 				}
 			}
 		}
-		// Linked-LID keys for the same chunk (round 13: canonical
-		// link scan — a stored link in variant form binds exactly
-		// like a canonical one; no literal stored-value match).
-		type pair struct{ phone, lid string }
-		var pairs []pair
-		phoneSet := map[string]bool{}
+		// Linked-LID keys for the same chunk (round 14: evidenced
+		// identity expander, canonical on every side, no literal
+		// LIKE pre-filter — bare/variant stored pairs bind too).
+		expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+		if err != nil {
+			return nil, err
+		}
 		for _, ph := range chunk {
-			phoneSet[ph] = true
-		}
-		links, err := blastLIDLinksTx(ctx, s.db, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		for _, link := range links {
-			if phoneSet[link.phone] {
-				pairs = append(pairs, pair{link.phone, "lid:" + link.lid})
-			}
-		}
-		// Cached addressing pairs (round 4 identity parity): a
-		// LID-keyed STOP whose LID is paired with this phone only
-		// in cached_messages (no blast_lid_links row yet) blocks
-		// preview/create exactly like it blocks the engine/away
-		// identity expansion. Round 13: scan distinct 1:1 pairs
-		// and canonical-filter — variant stored forms
-		// ("+966…:3@…", "<lid>:4@lid") pair identically.
-		prows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ?
-  AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid')
-  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')`, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		for prows.Next() {
-			var chat, sender string
-			if err := prows.Scan(&chat, &sender); err != nil {
-				_ = prows.Close()
-				return nil, err
-			}
-			var phone, lid string
-			for _, side := range []string{chat, sender} {
-				k, ok := CanonicalBlastIdentity(side)
-				if !ok {
-					continue
-				}
-				if strings.HasPrefix(k, "lid:") {
-					lid = k
-				} else if phoneSet[k] {
-					phone = k
-				}
-			}
-			if phone != "" && lid != "" {
-				pairs = append(pairs, pair{phone, lid})
-			}
-		}
-		if err := prows.Err(); err != nil {
-			_ = prows.Close()
-			return nil, err
-		}
-		_ = prows.Close()
-		for _, pr := range pairs {
-			if at, ok := latestByKey[pr.lid]; ok {
-				if t := fromUnix(at); t.After(out[pr.phone]) {
-					out[pr.phone] = t
+			for _, lid := range expander.byPhone[ph] {
+				if at, ok := latestByKey["lid:"+lid]; ok {
+					if t := fromUnix(at); t.After(out[ph]) {
+						out[ph] = t
+					}
 				}
 			}
 		}

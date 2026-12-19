@@ -1585,6 +1585,20 @@ SELECT 1;
 `,
 		apply: backfillCanonicalAddressForms,
 	},
+	{
+		version: 26,
+		name:    "026_stop_scope_union_repair",
+		sql: `
+-- Blast round 14 (Instinct on #277). Migration 025's keyed merge
+-- kept only the newest STOP record's device scope, which could
+-- narrow an older tenant-wide/other-device STOP. The Go apply
+-- step re-runs the canonical backfill (now scope-unioning) and
+-- repairs already-merged scopes from the STOP tombstone history
+-- (fail-closed widening only). Blast stays gate-locked.
+SELECT 1;
+`,
+		apply: repairStopScopesAndBackfill,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending
