@@ -162,6 +162,17 @@ import (
 //     open/read filesystem error rather than corrupt content.
 //     Crash recovery is lease-bound and outcome-terminal; intent
 //     with no outcome record fails closed. See blast_engine.go.
+//   - DEVICE PAUSE COVERS AWAY REPLIES (round 19, owner decision
+//     2026-12-19 18:46 Cairo): while a device is paused by an
+//     unresolved/ambiguous STOP identity (history-only STOPs
+//     included, round 18), NO away reply is scheduled, fired, or
+//     left running mid-call from that device — for any customer,
+//     not only the STOP recipient. Away schedule/fire/mid-call
+//     use the watcher's combined recipient+device-pause
+//     predicate; mid-call cancellation is requested from a
+//     context-honoring sender and a request already dispatched
+//     to the gateway cannot be guaranteed recalled (pending row
+//     dropped, never retried).
 //   - NON-CANONICAL STOP IDENTITY (round 7): a STOP record that
 //     is well-formed JSON but whose identity key cannot be
 //     canonicalized is corrupt and fail-closed on every read/

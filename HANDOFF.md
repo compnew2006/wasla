@@ -1832,3 +1832,49 @@ needs-browser (preview/create UI walk — no live browser in
 this context, isolated API/service alternative executed, walk
 NOT claimed) + needs-live-test (real send/STOP/LID) owed; no
 activation claim.
+
+Round 19 (Instinct note 18:34 Cairo 2026-12-19 + owner decision
+18:46 Cairo, recorded verbatim: «إيقاف الجهاز يغطي كل away
+replies» — the device pause covers all away replies; #289
+accepted closing the history-only STOP blocker, Blast closed):
+away replies under the Blast device pause + mid-call watcher
+coverage. Previously an away reply was suppressed only when its
+own recipient matched the STOP (blastOptedOutConsistent at
+schedule/fire, no mid-call check at all), so while a device was
+paused by an unresolved/ambiguous STOP identity — including a
+history-only STOP re-evaluated under ambiguity (round 18) —
+every other customer still got away replies from that device,
+and a pause appearing during an away gateway call was never
+noticed. Fix: away schedule and fire now use the Blast
+watcher's combined predicate (blastWatcherSuppressedConsistent:
+recipient suppression OR the unresolved-LID device pause scoped
+to that (connection, device), file+DB consistent sandwich,
+history tombstones included, fail-closed on unreadable outbox),
+and FirePendingAwayReply runs a mid-call watcher (200ms poll,
+same predicate) that cancels the send context when suppression
+appears or cannot be proven during the call. Honest limit,
+documented in code: cancellation is REQUESTED from a
+context-honoring sender; a request already dispatched to the
+gateway cannot be guaranteed recalled — the pending row is
+dropped and never retried (idempotency key prevents a double
+send), and a sender ignoring cancellation that reports success
+is recorded as sent. Item 2 (Blast watcher): ambiguity
+appearing DURING the fake gateway call now has a dedicated test
+— history-only STOP, recipient outside the STOP identity,
+competing link learned mid-call: watcher cancels, recipient
+terminalizes outcome_unknown (cancelled mid-call), never resent,
+zero additional gateway calls on later ticks; same recall limit
+applies (outcome_unknown is that honest state). Proven by
+blast_round19 tests: away schedule suppressed under history-only
+STOP + ambiguity for a customer outside the STOP identity (zero
+fake sends, nothing pending; same customer schedules before
+ambiguity), away fire cancelled when ambiguity appears after
+scheduling (pending dropped, zero sends), away mid-call
+ambiguity cancels (sender saw cancellation, zero completed,
+pending dropped), Blast watcher mid-call ambiguity as above.
+Fake senders/gate and test data only. Blast remains LOCKED
+behind LITE_BLAST_FEATURE_GATE (default off); needs-browser
+(preview/create UI walk with token/device pair — no live
+browser in this context, isolated API/handler alternative
+executed, walk NOT claimed) + needs-live-test (real
+send/STOP/LID/away reply) owed; no activation claim.

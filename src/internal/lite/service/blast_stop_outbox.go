@@ -1055,7 +1055,9 @@ func blastFileOptedOut(ctx context.Context, st *store.Store, tenantID, phone, ji
 
 // blastOptedOutConsistent is THE combined DB+file recipient
 // suppression check for callers outside a store transaction
-// (away schedule/fire, round 6): file -> DB -> file sandwich, so
+// (round 6; away schedule/fire moved to the combined
+// recipient+device-pause predicate in round 19): file -> DB ->
+// file sandwich, so
 // a STOP replaying file -> DB during the check is seen by at
 // least one side (see CONSISTENT READ in the file header). Any
 // error on either side propagates — the caller fails closed.
