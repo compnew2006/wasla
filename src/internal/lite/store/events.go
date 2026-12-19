@@ -77,6 +77,8 @@ func (s *Store) UpsertCachedMessages(ctx context.Context, tenantID string, msgs 
 	stored := make([]CachedMessage, 0, len(msgs))
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		for _, msg := range msgs {
+			msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
+			msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
 			row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, opts, now, reg)
 			if err != nil {
 				return err

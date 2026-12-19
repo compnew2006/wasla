@@ -45,10 +45,12 @@ func TestBlastRound11PairRemovalDuringInitialDecisionRetries(t *testing.T) {
 	// Mid-decision (after the file read, before Decide): the
 	// pair is removed by an ordinary cached-row update.
 	removed := false
+	attempts := 0
 	env.svc = service.NewBlastService(env.st, env.devices, env.sender,
 		service.WithBlastClock(func() time.Time { return env.now }),
 		service.WithBlastJitter(func() int { return 0 }),
 		service.WithBlastInitialDecisionHook(func() {
+			attempts++
 			if removed {
 				return
 			}
@@ -68,4 +70,6 @@ func TestBlastRound11PairRemovalDuringInitialDecisionRetries(t *testing.T) {
 	require.Equal(t, "pending", recipients[0].Status,
 		"stale skip rolled back; retry paused on the new identity state, recipient not terminalized")
 	require.Equal(t, 0, env.sender.uniqueSends(), "fail-closed: no send either way")
+	require.GreaterOrEqual(t, attempts, 2,
+		"round 12: stale decision explicitly refused (ErrBlastSnapshotChanged) and retried, not silently accepted")
 }

@@ -135,7 +135,9 @@ func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, 
 				_ = rows.Close()
 				return nil, err
 			}
-			add("lid:" + lid)
+			if d, ok := canonicalLIDDigits(lid); ok {
+				add("lid:" + d)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -145,12 +147,16 @@ func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, 
 		// Cached addressing pairs: a chat/sender pair where one side
 		// is this phone JID and the other is a @lid names the same
 		// person.
-		phoneJID := ph + "@s.whatsapp.net"
+		// Round 12: stored addressing forms vary ("+966…:3@…",
+		// "00966…@…", AD suffixes) — match by suffix pattern and
+		// canonical-filter in Go, so a form difference can never
+		// change the suppression match. The LIKE is a coarse
+		// pre-filter only; the canonical equality decides.
 		crows, err := ex.QueryContext(ctx, `
 SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
-  AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid') LIMIT 20`,
-			tenantID, phoneJID, phoneJID)
+WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
+  AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid') LIMIT 200`,
+			tenantID, "%"+ph+"%@s.whatsapp.net", "%"+ph+"%@s.whatsapp.net")
 		if err != nil {
 			return nil, err
 		}
@@ -160,8 +166,13 @@ WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
 				_ = crows.Close()
 				return nil, err
 			}
-			for _, side := range []string{chat, sender} {
-				if k, ok := CanonicalBlastIdentity(side); ok && strings.HasPrefix(k, "lid:") {
+			chatKey, _ := CanonicalBlastIdentity(chat)
+			senderKey, _ := CanonicalBlastIdentity(sender)
+			if chatKey != ph && senderKey != ph {
+				continue
+			}
+			for _, k := range []string{chatKey, senderKey} {
+				if strings.HasPrefix(k, "lid:") {
 					add(k)
 				}
 			}
@@ -179,12 +190,11 @@ WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
 		// exists — the same identity preview/create/send/away all
 		// resolve, so a phone-keyed STOP blocks the LID chat's
 		// away reply and vice versa.
-		lidJID := lid + "@lid"
 		crows, err := ex.QueryContext(ctx, `
 SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
-  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net') LIMIT 20`,
-			tenantID, lidJID, lidJID)
+WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
+  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net') LIMIT 200`,
+			tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
 		if err != nil {
 			return nil, err
 		}
@@ -194,8 +204,13 @@ WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
 				_ = crows.Close()
 				return nil, err
 			}
-			for _, side := range []string{chat, sender} {
-				if k, ok := CanonicalBlastIdentity(side); ok && !strings.HasPrefix(k, "lid:") {
+			chatKey, _ := CanonicalBlastIdentity(chat)
+			senderKey, _ := CanonicalBlastIdentity(sender)
+			if chatKey != "lid:"+lid && senderKey != "lid:"+lid {
+				continue
+			}
+			for _, k := range []string{chatKey, senderKey} {
+				if k != "" && !strings.HasPrefix(k, "lid:") {
 					add(k)
 				}
 			}
@@ -525,4 +540,21 @@ FROM blast_previews WHERE token_hash = ? AND tenant_id = ?`, BlastPreviewTokenHa
 	rec.ScheduledAt = fromUnixPtr(scheduled)
 	rec.CreatedAt, rec.ExpiresAt = fromUnix(created), fromUnix(expires)
 	return &rec, nil
+}
+
+// canonicalLIDDigits normalizes a stored LID value — bare
+// digits, "lid:<digits>", or "<lid>[:device]@lid" — to bare
+// digits (round 12). Bare digits in a lid column are a LID,
+// never a phone, so CanonicalBlastIdentity alone cannot be
+// used on them.
+func canonicalLIDDigits(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if allDigits(s) {
+		return s, true
+	}
+	k, ok := CanonicalBlastIdentity(s)
+	if !ok || !strings.HasPrefix(k, "lid:") {
+		return "", false
+	}
+	return strings.TrimPrefix(k, "lid:"), true
 }
