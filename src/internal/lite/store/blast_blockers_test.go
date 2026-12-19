@@ -61,7 +61,7 @@ func TestBlastUpgradeV20ToV24PreservesDataAndStripsBlastKeys(t *testing.T) {
 		"ALTER TABLE plans DROP COLUMN blast_daily_cap_per_device",
 		"ALTER TABLE plans DROP COLUMN blast_daily_cap_tenant",
 		"ALTER TABLE plans DROP COLUMN blast_max_recipients_per_campaign",
-		"DELETE FROM schema_migrations WHERE version IN (21, 22, 23, 24)",
+		"DELETE FROM schema_migrations WHERE version IN (21, 22, 23, 24, 25)",
 	} {
 		_, err := st.ExecForTest(ctx, q)
 		require.NoError(t, err, q)
@@ -77,7 +77,7 @@ func TestBlastUpgradeV20ToV24PreservesDataAndStripsBlastKeys(t *testing.T) {
 		require.NoError(t, err)
 		version, err = st.SchemaVersion(ctx)
 		require.NoError(t, err)
-		require.Equal(t, 24, version)
+		require.Equal(t, 25, version)
 		gotPlan, err := st.GetPlan(ctx, plan.ID)
 		require.NoError(t, err)
 		require.False(t, gotPlan.BlastEnabled, "blast must stay closed after upgrade")

@@ -216,6 +216,11 @@ type migration struct {
 	// children while FK is on (proven: migration 009 wiped
 	// role_permissions and nulled users.role_id before this flag).
 	disableFK bool
+	// apply, when set, runs Go code inside the migration
+	// transaction after sql (round 13 migration 025: canonical
+	// address backfill needs the Go canonicalization rules, not
+	// SQL string surgery). Same atomicity/backup discipline.
+	apply func(tx *sql.Tx) error
 }
 
 var migrations = []migration{
@@ -1563,6 +1568,23 @@ ALTER TABLE blast_opt_out_pending ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT
 UPDATE blast_opt_out_pending SET stopped_at = created_at WHERE stopped_at = 0;
 `,
 	},
+	{
+		version: 25,
+		name:    "025_canonical_address_backfill",
+		sql: `
+-- Blast round 13 (Instinct on #275). Legacy rows stored in
+-- variant address forms are backfilled to canonical form by the
+-- Go apply step below (canonical_backfill.go): blast_lid_links,
+-- blast_opt_outs/opt_ins/opt_out_pending/stop_history,
+-- cached_messages, chat_device_states, deleted_chats,
+-- message_reaction_changes, chat_sync_state,
+-- user_chat_read_states. Collisions merge (latest STOP /
+-- blocked OR / tombstone max); unparseable values stay as
+-- stored. Blast stays gate-locked.
+SELECT 1;
+`,
+		apply: backfillCanonicalAddressForms,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending
@@ -1641,6 +1663,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				_, _ = db.Exec("PRAGMA foreign_keys=ON")
 			}
 			return fmt.Errorf("lite store: apply migration %d (%s): %w", m.version, m.name, err)
+		}
+		if m.apply != nil {
+			if err := m.apply(tx); err != nil {
+				_ = tx.Rollback()
+				if m.disableFK {
+					_, _ = db.Exec("PRAGMA foreign_keys=ON")
+				}
+				return fmt.Errorf("lite store: apply migration %d (%s): %w", m.version, m.name, err)
+			}
 		}
 		if _, err := tx.Exec(
 			"INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%s','now'))",

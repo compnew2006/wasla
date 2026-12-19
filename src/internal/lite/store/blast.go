@@ -334,6 +334,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			return fmt.Errorf("lite store: create blast campaign: %w", err)
 		}
 		for _, r := range recipients {
+			// Round 13: canonical recipient identity at the store
+			// funnel, whatever spelling the caller carried.
+			if k, ok := CanonicalBlastIdentity(r.Phone); ok && !strings.HasPrefix(k, "lid:") {
+				r.Phone = k
+			}
+			r.JID = CanonicalCachedJID(r.JID)
 			if r.ID == "" {
 				r.ID = newID("brc")
 			}
@@ -350,6 +356,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, NULL, NULL, ?, ?)`,
 			}
 		}
 		for _, oi := range optIns {
+			if k, ok := CanonicalBlastIdentity(oi.Phone); ok && !strings.HasPrefix(k, "lid:") {
+				oi.Phone = k
+			}
 			if oi.UploadedAt.IsZero() {
 				oi.UploadedAt = now
 			}
@@ -987,6 +996,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 // tombstone is appended even when the opt-out row already exists: a
 // fresh manual STOP is a fresh STOP for opt-in comparison.
 func (s *Store) AddBlastOptOut(ctx context.Context, o BlastOptOut, actorUserID int64) (bool, error) {
+	if k, ok := CanonicalBlastIdentity(o.Phone); ok {
+		o.Phone = k
+	}
 	defer BeginBlastSuppressionWrite()() // round 10 snapshot guard
 	now := time.Now().UTC()
 	if o.CreatedAt.IsZero() {
@@ -1071,57 +1083,66 @@ func (s *Store) DeleteBlastOptOut(ctx context.Context, tenantID, phone string, a
 		if err != nil {
 			return err
 		}
-		placeholders := make([]string, len(keys))
-		args := []any{tenantID}
-		for i, k := range keys {
-			placeholders[i] = "?"
-			args = append(args, k)
+		keySet := map[string]bool{}
+		for _, k := range keys {
+			keySet[k] = true
 		}
-		in := "(" + strings.Join(placeholders, ",") + ")"
-		var rows int
-		if err := tx.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM blast_opt_outs WHERE tenant_id = ? AND phone IN "+in,
-			args...).Scan(&rows); err != nil {
+		// Stored keys naming this identity, any spelling (round 13).
+		storedKeys := func(table, col string) ([]string, error) {
+			rows, err := tx.QueryContext(ctx,
+				"SELECT "+col+" FROM "+table+" WHERE tenant_id = ?", tenantID)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = rows.Close() }()
+			var out []string
+			for rows.Next() {
+				var stored string
+				if err := rows.Scan(&stored); err != nil {
+					return nil, err
+				}
+				if k, ok := CanonicalBlastIdentity(stored); ok && keySet[k] {
+					out = append(out, stored)
+				}
+			}
+			return out, rows.Err()
+		}
+		optOutKeys, err := storedKeys("blast_opt_outs", "phone")
+		if err != nil {
 			return err
 		}
-		if rows == 0 {
+		if len(optOutKeys) == 0 {
 			return ErrNotFound
 		}
 		lastStop, err := blastLatestStopTx(ctx, tx, tenantID, keys)
 		if err != nil {
 			return err
 		}
-		// Consent evidence is keyed by phone; resolve it from any
-		// phone form among the identity keys.
-		var optedInAt int64
-		var source string
-		found := false
-		for _, k := range keys {
-			if strings.HasPrefix(k, "lid:") {
-				continue
-			}
-			err = tx.QueryRowContext(ctx,
-				"SELECT opted_in_at, source FROM blast_opt_ins WHERE tenant_id = ? AND phone = ?",
-				tenantID, k).Scan(&optedInAt, &source)
-			if err == nil {
-				found = true
-				break
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
+		optedInAt, source, found, err := blastOptInLatestTx(ctx, tx, tenantID, keys)
+		if err != nil {
+			return err
 		}
 		if !found || optedInAt <= unix(lastStop) {
 			return ErrBlastOptOutRemovalRefused
 		}
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM blast_opt_outs WHERE tenant_id = ? AND phone IN "+in, args...); err != nil {
-			return err
+		for _, stored := range optOutKeys {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM blast_opt_outs WHERE tenant_id = ? AND phone = ?",
+				tenantID, stored); err != nil {
+				return err
+			}
 		}
 		// A pending STOP for any of the same keys must not resurrect it.
-		if _, err := tx.ExecContext(ctx,
-			"DELETE FROM blast_opt_out_pending WHERE tenant_id = ? AND phone_key IN "+in, args...); err != nil {
+		pendingKeys, err := storedKeys("blast_opt_out_pending", "phone_key")
+		if err != nil {
 			return err
+		}
+		for _, stored := range pendingKeys {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM blast_opt_out_pending WHERE tenant_id = ? AND phone_key = ?",
+				tenantID, stored); err != nil {
+				return err
+			}
 		}
 		return insertBlastAuditTx(ctx, tx, BlastAuditEntry{
 			TenantID: tenantID, ActorUserID: actorUserID, Action: "opt_out_removed",
@@ -1137,11 +1158,26 @@ func unixTime(sec int64) string { return fromUnix(sec).Format(time.RFC3339) }
 
 // IsBlastOptedOut reports whether a phone opted out for a tenant.
 func (s *Store) IsBlastOptedOut(ctx context.Context, tenantID, phone string) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM blast_opt_outs WHERE tenant_id = ? AND phone = ?",
-		tenantID, phone).Scan(&n)
-	return n > 0, err
+	key, ok := CanonicalBlastIdentity(phone)
+	if !ok {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT phone FROM blast_opt_outs WHERE tenant_id = ?", tenantID)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var stored string
+		if err := rows.Scan(&stored); err != nil {
+			return false, err
+		}
+		if k, ok := CanonicalBlastIdentity(stored); ok && k == key {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // ListBlastOptOuts returns a tenant's opt-outs, newest first.
@@ -1207,55 +1243,80 @@ ORDER BY opted_in_at DESC, phone LIMIT ? OFFSET ?`, tenantID, limit, offset)
 // scoped device (chat_device_states, the lifecycle block list).
 func (s *Store) BlastBlockedJIDs(ctx context.Context, tenantID, connectionID, deviceID string, jids []string) (map[string]bool, error) {
 	out := map[string]bool{}
-	for start := 0; start < len(jids); start += 400 {
-		end := min(start+400, len(jids))
-		chunk := jids[start:end]
-		placeholders := make([]string, len(chunk))
-		args := []any{tenantID, connectionID, deviceID}
-		for i, jid := range chunk {
-			placeholders[i] = "?"
-			args = append(args, jid)
-		}
-		rows, err := s.db.QueryContext(ctx, `
+	if len(jids) == 0 {
+		return out, nil
+	}
+	// Round 13: canonical-match the device's blocked rows — a
+	// block stored in variant form ("+966…:3@…", "<lid>:4@lid")
+	// blocks the canonical candidate exactly like a canonical
+	// row; no literal stored-value match.
+	rows, err := s.db.QueryContext(ctx, `
 SELECT chat_jid FROM chat_device_states
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND is_blocked = 1
-  AND chat_jid IN (`+strings.Join(placeholders, ",")+")", args...)
-		if err != nil {
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND is_blocked = 1`,
+		tenantID, connectionID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	blockedKeys := map[string]bool{}
+	for rows.Next() {
+		var jid string
+		if err := rows.Scan(&jid); err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var jid string
-			if err := rows.Scan(&jid); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
+		if k, ok := CanonicalBlastIdentity(jid); ok {
+			blockedKeys[k] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, jid := range jids {
+		if k, ok := CanonicalBlastIdentity(jid); ok && blockedKeys[k] {
 			out[jid] = true
+			out[CanonicalCachedJID(jid)] = true
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
 	}
 	return out, nil
 }
 
 // GetBlastOptOut returns one tenant-scoped opt-out row.
 func (s *Store) GetBlastOptOut(ctx context.Context, tenantID, phone string) (*BlastOptOut, error) {
-	var o BlastOptOut
-	var created int64
-	err := s.db.QueryRowContext(ctx, `
-SELECT tenant_id, phone, source, keyword, reason, created_at, device_id, connection_id FROM blast_opt_outs
-WHERE tenant_id = ? AND phone = ?`, tenantID, phone).
-		Scan(&o.TenantID, &o.Phone, &o.Source, &o.Keyword, &o.Reason, &created, &o.DeviceID, &o.ConnectionID)
-	if errors.Is(err, sql.ErrNoRows) {
+	key, ok := CanonicalBlastIdentity(phone)
+	if !ok {
 		return nil, ErrNotFound
 	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT tenant_id, phone, source, keyword, reason, created_at, device_id, connection_id FROM blast_opt_outs
+WHERE tenant_id = ?`, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	o.CreatedAt = fromUnix(created)
-	return &o, nil
+	defer func() { _ = rows.Close() }()
+	var best *BlastOptOut
+	for rows.Next() {
+		var o BlastOptOut
+		var created int64
+		if err := rows.Scan(&o.TenantID, &o.Phone, &o.Source, &o.Keyword, &o.Reason, &created, &o.DeviceID, &o.ConnectionID); err != nil {
+			return nil, err
+		}
+		if k, ok := CanonicalBlastIdentity(o.Phone); !ok || k != key {
+			continue
+		}
+		o.Phone = key
+		o.CreatedAt = fromUnix(created)
+		if best == nil || o.CreatedAt.After(best.CreatedAt) {
+			cp := o
+			best = &cp
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if best == nil {
+		return nil, ErrNotFound
+	}
+	return best, nil
 }
 
 // blastQuerier is execer + reads, satisfied by *sql.DB and *sql.Tx.
@@ -1378,35 +1439,93 @@ func (s *Store) ReauthorizeBlastCampaignReturn(ctx context.Context, tenantID, ca
 // opt-out. A LID opt-out WITH a known link is recipient-scoped
 // instead (blastOptedOutTx) and does not pause the device.
 func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, connectionID, deviceID string) (bool, error) {
-	var n int
-	err := ex.QueryRowContext(ctx, `
-SELECT
- (SELECT COUNT(*) FROM blast_opt_outs o
-  WHERE o.tenant_id = ? AND o.phone LIKE 'lid:%'
-    AND (o.device_id = '' OR (o.device_id = ? AND o.connection_id = ?))
-    AND NOT EXISTS (SELECT 1 FROM blast_lid_links l
-                    WHERE l.tenant_id = o.tenant_id
-                      AND 'lid:' || l.lid = o.phone)
-    AND NOT EXISTS (SELECT 1 FROM cached_messages cm
-                    WHERE cm.tenant_id = o.tenant_id
-                      AND (cm.chat_jid = substr(o.phone, 5) || '@lid'
-                           OR cm.sender_jid = substr(o.phone, 5) || '@lid')
-                      AND (cm.chat_jid LIKE '%@s.whatsapp.net'
-                           OR cm.sender_jid LIKE '%@s.whatsapp.net')))
-+(SELECT COUNT(*) FROM blast_opt_out_pending pp
-  WHERE pp.tenant_id = ? AND pp.phone_key LIKE 'lid:%'
-    AND (pp.device_id = '' OR (pp.device_id = ? AND pp.connection_id = ?))
-    AND NOT EXISTS (SELECT 1 FROM blast_lid_links l
-                    WHERE l.tenant_id = pp.tenant_id
-                      AND 'lid:' || l.lid = pp.phone_key)
-    AND NOT EXISTS (SELECT 1 FROM cached_messages cm
-                    WHERE cm.tenant_id = pp.tenant_id
-                      AND (cm.chat_jid = substr(pp.phone_key, 5) || '@lid'
-                           OR cm.sender_jid = substr(pp.phone_key, 5) || '@lid')
-                      AND (cm.chat_jid LIKE '%@s.whatsapp.net'
-                           OR cm.sender_jid LIKE '%@s.whatsapp.net')))`,
-		tenantID, deviceID, connectionID, tenantID, deviceID, connectionID).Scan(&n)
-	return n > 0, err
+	// Round 13: canonical identity matching throughout — stored
+	// links/pairs in variant forms resolve the LID exactly like
+	// canonical rows (the previous SQL matched 'lid:'||lid and
+	// '<lid>@lid' literally).
+	links, err := blastLIDLinksTx(ctx, ex, tenantID)
+	if err != nil {
+		return false, err
+	}
+	linked := map[string]bool{}
+	for _, link := range links {
+		linked[link.lid] = true
+	}
+	var lidKeys []string
+	for _, q := range []string{
+		`SELECT phone FROM blast_opt_outs
+		 WHERE tenant_id = ? AND phone LIKE 'lid:%'
+		   AND (device_id = '' OR (device_id = ? AND connection_id = ?))`,
+		`SELECT phone_key FROM blast_opt_out_pending
+		 WHERE tenant_id = ? AND phone_key LIKE 'lid:%'
+		   AND (device_id = '' OR (device_id = ? AND connection_id = ?))`,
+	} {
+		rows, err := ex.QueryContext(ctx, q, tenantID, deviceID, connectionID)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				_ = rows.Close()
+				return false, err
+			}
+			if d, ok := canonicalLIDDigits(key); ok {
+				lidKeys = append(lidKeys, d)
+			} else {
+				// Unparseable LID key: cannot prove a link —
+				// fail closed (unresolved).
+				_ = rows.Close()
+				return true, nil
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		_ = rows.Close()
+	}
+	for _, lid := range lidKeys {
+		if linked[lid] {
+			continue
+		}
+		// Cached addressing pair in any stored spelling.
+		rows, err := ex.QueryContext(ctx, `
+SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
+WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
+  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')
+LIMIT 200`, tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
+		if err != nil {
+			return false, err
+		}
+		paired := false
+		for rows.Next() {
+			var chat, sender string
+			if err := rows.Scan(&chat, &sender); err != nil {
+				_ = rows.Close()
+				return false, err
+			}
+			chatKey, _ := CanonicalBlastIdentity(chat)
+			senderKey, _ := CanonicalBlastIdentity(sender)
+			if chatKey != "lid:"+lid && senderKey != "lid:"+lid {
+				continue
+			}
+			for _, k := range []string{chatKey, senderKey} {
+				if k != "" && !strings.HasPrefix(k, "lid:") {
+					paired = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		_ = rows.Close()
+		if !paired {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // BlastUnresolvedLIDOptOut is blastUnresolvedLIDOptOutTx for the
@@ -1876,15 +1995,41 @@ SELECT blast_enabled, blast_daily_cap_per_device, blast_daily_cap_tenant,
 	if optedOut {
 		return "opted_out", planDevice, planTenant, nil
 	}
-	var blocked int
-	err = ex.QueryRowContext(ctx, `
-SELECT is_blocked FROM chat_device_states
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
-		campaign.TenantID, campaign.ConnectionID, campaign.DeviceID, recipient.JID).Scan(&blocked)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// Blocked (round 13 canonical): a block stored under any
+	// spelling of any identity key naming this recipient (phone
+	// or linked LID) blocks — no literal chat_jid match.
+	identityKeys, err := blastIdentityKeysTx(ctx, ex, campaign.TenantID, recipient.Phone, recipient.JID)
+	if err != nil {
 		return "", 0, 0, err
 	}
-	if blocked == 1 {
+	keySet := map[string]bool{}
+	for _, k := range identityKeys {
+		keySet[k] = true
+	}
+	brows, err := ex.QueryContext(ctx, `
+SELECT chat_jid FROM chat_device_states
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND is_blocked = 1`,
+		campaign.TenantID, campaign.ConnectionID, campaign.DeviceID)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	blocked := false
+	for brows.Next() {
+		var jid string
+		if err := brows.Scan(&jid); err != nil {
+			_ = brows.Close()
+			return "", 0, 0, err
+		}
+		if k, ok := CanonicalBlastIdentity(jid); ok && keySet[k] {
+			blocked = true
+		}
+	}
+	if err := brows.Err(); err != nil {
+		_ = brows.Close()
+		return "", 0, 0, err
+	}
+	_ = brows.Close()
+	if blocked {
 		return "blocked", planDevice, planTenant, nil
 	}
 	return "", planDevice, planTenant, nil
@@ -2117,20 +2262,12 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 	}
 	if optInAt.IsZero() {
 		// Latest recorded consent for any phone form of the identity.
-		for _, k := range keys {
-			if strings.HasPrefix(k, "lid:") {
-				continue
-			}
-			var optedIn sql.NullInt64
-			err := ex.QueryRowContext(ctx,
-				"SELECT opted_in_at FROM blast_opt_ins WHERE tenant_id = ? AND phone = ?",
-				tenantID, k).Scan(&optedIn)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return false, err
-			}
-			if optedIn.Valid && fromUnix(optedIn.Int64).After(optInAt) {
-				optInAt = fromUnix(optedIn.Int64)
-			}
+		latest, _, found, err := blastOptInLatestTx(ctx, ex, tenantID, keys)
+		if err != nil {
+			return false, err
+		}
+		if found && fromUnix(latest).After(optInAt) {
+			optInAt = fromUnix(latest)
 		}
 	}
 	// Last STOP wins unless consent is strictly newer.
@@ -2420,18 +2557,11 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).
 		if err != nil {
 			return err
 		}
-		for _, k := range keys {
-			if strings.HasPrefix(k, "lid:") {
-				continue
-			}
-			var optedIn sql.NullInt64
-			err := tx.QueryRowContext(ctx,
-				"SELECT opted_in_at FROM blast_opt_ins WHERE tenant_id = ? AND phone = ?",
-				tenantID, k).Scan(&optedIn)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if optedIn.Valid && optedIn.Int64 > stopped {
+		if latest, _, found, err := blastOptInLatestTx(ctx, tx, tenantID, keys); err != nil {
+			return err
+		} else if found {
+			optedIn := sql.NullInt64{Int64: latest, Valid: true}
+			if optedIn.Int64 > stopped {
 				return insertBlastAuditTx(ctx, tx, BlastAuditEntry{
 					TenantID: tenantID, ActorUserID: 0, Action: "opt_out_superseded",
 					DeviceID: deviceID,
@@ -2544,44 +2674,41 @@ func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (str
 	}
 	lid = lidDigits
 	lidKey := "lid:" + lid
-	var phone string
-	err := s.db.QueryRowContext(ctx, `
-SELECT phone FROM blast_lid_links WHERE tenant_id = ? AND lid = ? LIMIT 1`,
-		tenantID, lid).Scan(&phone)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Fall back to cached addressing pairs, any stored form.
-		rows, qerr := s.db.QueryContext(ctx, `
+	// Round 13: canonical link scan (variant stored forms bind).
+	links, err := blastLIDLinksTx(ctx, s.db, tenantID)
+	if err != nil {
+		return "", err
+	}
+	for _, link := range links {
+		if link.lid == lid {
+			return link.phone, nil
+		}
+	}
+	// Fall back to cached addressing pairs, any stored form.
+	rows, qerr := s.db.QueryContext(ctx, `
 SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
 WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
   AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')
 LIMIT 200`, tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
-		if qerr != nil {
-			return "", qerr
+	if qerr != nil {
+		return "", qerr
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var chat, sender string
+		if err := rows.Scan(&chat, &sender); err != nil {
+			return "", err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var chat, sender string
-			if err := rows.Scan(&chat, &sender); err != nil {
-				return "", err
-			}
-			chatKey, _ := CanonicalBlastIdentity(chat)
-			senderKey, _ := CanonicalBlastIdentity(sender)
-			if chatKey != lidKey && senderKey != lidKey {
-				continue
-			}
-			for _, k := range []string{chatKey, senderKey} {
-				if k != "" && !strings.HasPrefix(k, "lid:") {
-					return k, nil
-				}
+		chatKey, _ := CanonicalBlastIdentity(chat)
+		senderKey, _ := CanonicalBlastIdentity(sender)
+		if chatKey != lidKey && senderKey != lidKey {
+			continue
+		}
+		for _, k := range []string{chatKey, senderKey} {
+			if k != "" && !strings.HasPrefix(k, "lid:") {
+				return k, nil
 			}
 		}
-		return "", rows.Err()
 	}
-	if err != nil {
-		return "", err
-	}
-	if k, ok := CanonicalBlastPhone(phone); ok {
-		return k, nil
-	}
-	return phone, nil
+	return "", rows.Err()
 }

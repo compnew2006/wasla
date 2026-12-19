@@ -37,7 +37,7 @@ func TestBlastUpgradeV23ToV24PreservesData(t *testing.T) {
 		"ALTER TABLE blast_opt_ins DROP COLUMN csv_row_hash",
 		"ALTER TABLE blast_opt_ins DROP COLUMN uploaded_at",
 		"ALTER TABLE blast_opt_out_pending DROP COLUMN stopped_at",
-		"DELETE FROM schema_migrations WHERE version = 24",
+		"DELETE FROM schema_migrations WHERE version IN (24, 25)",
 	} {
 		_, err := st.ExecForTest(ctx, q)
 		require.NoError(t, err, q)
@@ -53,7 +53,7 @@ func TestBlastUpgradeV23ToV24PreservesData(t *testing.T) {
 		require.NoError(t, err)
 		version, err = st.SchemaVersion(ctx)
 		require.NoError(t, err)
-		require.Equal(t, 24, version)
+		require.Equal(t, 25, version)
 		got, err := st.GetBlastCampaign(ctx, tenant.ID, campaign.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Promo", got.Name)

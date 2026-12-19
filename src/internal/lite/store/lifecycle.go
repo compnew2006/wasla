@@ -828,11 +828,42 @@ func scanChatDeviceState(row interface{ Scan(...any) error }) (*ChatDeviceState,
 // GetChatDeviceState returns one chat's device state, or
 // ErrNotFound when no state row exists yet.
 func (s *Store) GetChatDeviceState(ctx context.Context, tenantID, connectionID, deviceID, chatJID string) (*ChatDeviceState, error) {
-	return scanChatDeviceState(s.db.QueryRowContext(ctx, `
+	chatJID = CanonicalCachedJID(chatJID)
+	st, err := scanChatDeviceState(s.db.QueryRowContext(ctx, `
 SELECT `+chatDeviceStateColumns+`
 FROM chat_device_states
 WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
 		tenantID, connectionID, deviceID, chatJID))
+	if err == nil {
+		return st, nil
+	}
+	if err != ErrNotFound {
+		return nil, err
+	}
+	// Legacy variant-stored row (round 13): canonical-match scan.
+	rows, qerr := s.db.QueryContext(ctx, `
+SELECT `+chatDeviceStateColumns+`
+FROM chat_device_states
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ?`,
+		tenantID, connectionID, deviceID)
+	if qerr != nil {
+		return nil, qerr
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		row, serr := scanChatDeviceState(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		if CanonicalCachedJID(row.ChatJID) == chatJID {
+			row.ChatJID = chatJID
+			return row, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrNotFound
 }
 
 // ListChatDeviceStates returns every chat_device_states row for one
@@ -863,6 +894,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?`,
 // SetChatPinState upserts the pin (Lite setChatPinState): unpinning
 // zeroes pinned_at_ms.
 func (s *Store) SetChatPinState(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, pinned bool, nowMs int64) (*ChatDeviceState, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	pinnedAt := int64(0)
 	if pinned {
 		pinnedAt = nowMs
@@ -883,6 +915,7 @@ ON CONFLICT(tenant_id, connection_id, device_id, chat_jid) DO UPDATE SET
 // SetChatArchiveOverride upserts the archive override (Lite
 // setChatArchiveOverride).
 func (s *Store) SetChatArchiveOverride(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, archived bool, nowMs int64) (*ChatDeviceState, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	if _, err := s.db.ExecContext(ctx, `
 INSERT INTO chat_device_states (tenant_id, connection_id, device_id, chat_jid, archived_override, updated_at)
 VALUES (?, ?, ?, ?, ?, ?)
@@ -898,6 +931,7 @@ ON CONFLICT(tenant_id, connection_id, device_id, chat_jid) DO UPDATE SET
 // SetChatBlockedState upserts the block (Lite setChatBlockedState):
 // unblocking zeroes blocked_at_ms.
 func (s *Store) SetChatBlockedState(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, blocked bool, nowMs int64) (*ChatDeviceState, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	blockedAt := int64(0)
 	if blocked {
 		blockedAt = nowMs
@@ -918,18 +952,28 @@ ON CONFLICT(tenant_id, connection_id, device_id, chat_jid) DO UPDATE SET
 // IsChatBlocked reports the exact-scope block (Lite isChatBlocked:
 // a block on one connection never blocks the same chat on another).
 func (s *Store) IsChatBlocked(ctx context.Context, tenantID, connectionID, deviceID, chatJID string) (bool, error) {
-	var blocked int
-	err := s.db.QueryRowContext(ctx, `
-SELECT is_blocked FROM chat_device_states
-WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
-		tenantID, connectionID, deviceID, chatJID).Scan(&blocked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	chatJID = CanonicalCachedJID(chatJID)
+	// Canonical-match stored rows (round 13): a block stored in
+	// variant form binds exactly like a canonical row.
+	rows, err := s.db.QueryContext(ctx, `
+SELECT chat_jid, is_blocked FROM chat_device_states
+WHERE tenant_id = ? AND connection_id = ? AND device_id = ?`,
+		tenantID, connectionID, deviceID)
 	if err != nil {
 		return false, err
 	}
-	return blocked == 1, nil
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var jid string
+		var blocked int
+		if err := rows.Scan(&jid, &blocked); err != nil {
+			return false, err
+		}
+		if CanonicalCachedJID(jid) == chatJID && blocked == 1 {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // ClearChatData clears one chat's Lite-side history (Lite
@@ -939,6 +983,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
 // and the number of cached messages deleted. GOWA chat storage is
 // untouched — Lite's clear only ever touched its own cache.
 func (s *Store) ClearChatData(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, nowMs int64) (clearedBeforeMs int64, deletedMessages int, err error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	defer BeginBlastSuppressionWrite()() // round 10: cached-row deletion can drop an identity pair
 	err = s.withTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
@@ -1015,6 +1060,7 @@ type rowQuerier interface {
 }
 
 func getDeletedChat(ctx context.Context, q rowQuerier, tenantID, connectionID, deviceID, chatJID string) (*DeletedChat, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	var d DeletedChat
 	var byID sql.NullInt64
 	var createdAt int64
@@ -1047,6 +1093,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?`,
 // keeps them; managing such a schedule 404s CHAT_DELETED instead).
 // GOWA chat storage is untouched.
 func (s *Store) DeleteChatData(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, deletedByID *int64, deletedByName string, nowMs int64) (int64, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	defer BeginBlastSuppressionWrite()() // round 10: cached-row deletion can drop an identity pair
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
