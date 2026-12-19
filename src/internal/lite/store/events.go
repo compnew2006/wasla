@@ -23,12 +23,21 @@ import (
 // Timestamp is ISO-8601 text; TimestampMs is the same instant in unix
 // milliseconds; CachedAt/UpdatedAt are unix seconds (Go convention).
 type CachedMessage struct {
-	ConnectionID      string
-	DeviceID          string
-	ChatJID           string
-	ID                string
-	Seq               int64
-	SenderJID         string
+	ConnectionID string
+	DeviceID     string
+	ChatJID      string
+	ID           string
+	Seq          int64
+	SenderJID    string
+	// SenderAltJID is the sender's alternate addressing
+	// (whatsmeow SenderAlt) at ingest; transient — it feeds
+	// the pair-evidence verdict stored in PairEvidence.
+	SenderAltJID string
+	// PairEvidence is the stored link-evidence verdict:
+	// 1 proven consistent incoming pair, -1 rejected
+	// conflicting forms, 0 unknown/no pair (incl. pre-027
+	// legacy rows, which are not link evidence).
+	PairEvidence      int64
 	SenderDisplayName string
 	Content           string
 	Timestamp         string
@@ -101,6 +110,8 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 	// split one chat/identity into two rows.
 	msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
 	msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
+	msg.SenderAltJID = CanonicalCachedJID(msg.SenderAltJID)
+	msg.PairEvidence = pairEvidenceVerdict(msg.ChatJID, msg.SenderJID, msg.SenderAltJID, msg.IsFromMe)
 	existing, err := s.getCachedMessageTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return CachedMessage{}, err
@@ -108,6 +119,7 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 	if existing != nil {
 		merged := *existing
 		merged.SenderJID = firstNonBlank(msg.SenderJID, existing.SenderJID)
+		merged.SenderAltJID = firstNonBlank(msg.SenderAltJID, existing.SenderAltJID)
 		merged.SenderDisplayName = firstNonBlank(msg.SenderDisplayName, existing.SenderDisplayName)
 		merged.Content = firstNonBlank(msg.Content, existing.Content)
 		merged.MediaType = firstNonBlank(msg.MediaType, existing.MediaType)
@@ -155,11 +167,25 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 			merged.IsUnreadCandidate = true
 		}
 		merged.UpdatedAt = unix(now)
+		// Evidence verdict merge: a copy carrying sender-alt
+		// re-judges the pair; a rejected verdict is sticky
+		// against alt-less copies of the same pair; otherwise
+		// the merged forms are judged fresh (a new incoming
+		// consistent copy re-proves a legacy unknown row).
+		switch {
+		case msg.SenderAltJID != "":
+			merged.PairEvidence = pairEvidenceVerdict(merged.ChatJID, merged.SenderJID, msg.SenderAltJID, merged.IsFromMe)
+		case existing.PairEvidence == -1 &&
+			merged.ChatJID == existing.ChatJID && merged.SenderJID == existing.SenderJID:
+			merged.PairEvidence = -1
+		default:
+			merged.PairEvidence = pairEvidenceVerdict(merged.ChatJID, merged.SenderJID, "", merged.IsFromMe)
+		}
 		// Round 11: an update that removes or replaces the
 		// stored addressing pair is an identity-link change
 		// even when the incoming row carries no pair itself —
 		// register before the UPDATE, finish after commit.
-		if reg != nil && cachedPairKeys(existing.ChatJID, existing.SenderJID, existing.IsFromMe) != cachedPairKeys(merged.ChatJID, merged.SenderJID, merged.IsFromMe) {
+		if reg != nil && cachedPairKeys(*existing) != cachedPairKeys(merged) {
 			reg.ensure()
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -167,12 +193,12 @@ UPDATE cached_messages SET
   sender_jid = ?, sender_display_name = ?, content = ?, timestamp = ?, timestamp_ms = ?,
   is_from_me = ?, media_type = ?, reactions_json = ?, context_metadata = ?,
   filename = ?, url = ?, file_length = ?, is_revoked = ?, revoked_at = ?, revoked_by = ?,
-  is_edited = ?, edited_at = ?, is_unread_candidate = ?, updated_at = ?
+  is_edited = ?, edited_at = ?, is_unread_candidate = ?, updated_at = ?, pair_evidence = ?, sender_alt_jid = ?
 WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND id = ?`,
 			merged.SenderJID, merged.SenderDisplayName, merged.Content, merged.Timestamp, merged.TimestampMs,
 			boolToInt(merged.IsFromMe), merged.MediaType, merged.ReactionsJSON, merged.ContextMetadata,
 			merged.Filename, merged.URL, merged.FileLength, boolToInt(merged.IsRevoked), merged.RevokedAt, merged.RevokedBy,
-			boolToInt(merged.IsEdited), merged.EditedAt, boolToInt(merged.IsUnreadCandidate), merged.UpdatedAt,
+			boolToInt(merged.IsEdited), merged.EditedAt, boolToInt(merged.IsUnreadCandidate), merged.UpdatedAt, merged.PairEvidence, merged.SenderAltJID,
 			tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID); err != nil {
 			return CachedMessage{}, err
 		}
@@ -182,7 +208,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 		return merged, nil
 	}
 
-	if reg != nil && cachedIdentityPair(msg.ChatJID, msg.SenderJID, msg.IsFromMe) {
+	if reg != nil && msg.PairEvidence == 1 {
 		reg.ensure()
 	}
 	// New row: the next global seq.
@@ -206,14 +232,14 @@ INSERT INTO cached_messages
   (connection_id, device_id, chat_jid, id, seq, sender_jid, sender_display_name,
    content, timestamp, timestamp_ms, is_from_me, media_type, reactions_json,
    context_metadata, filename, url, file_length, is_revoked, revoked_at, revoked_by,
-   is_edited, edited_at, is_unread_candidate, cached_at, updated_at, tenant_id)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+   is_edited, edited_at, is_unread_candidate, cached_at, updated_at, tenant_id, pair_evidence, sender_alt_jid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID, msg.Seq,
 		msg.SenderJID, msg.SenderDisplayName, msg.Content, msg.Timestamp, msg.TimestampMs,
 		boolToInt(msg.IsFromMe), msg.MediaType, msg.ReactionsJSON, msg.ContextMetadata,
 		msg.Filename, msg.URL, msg.FileLength, boolToInt(msg.IsRevoked), msg.RevokedAt, msg.RevokedBy,
 		boolToInt(msg.IsEdited), msg.EditedAt, boolToInt(msg.IsUnreadCandidate),
-		msg.CachedAt, msg.UpdatedAt, tenantID); err != nil {
+		msg.CachedAt, msg.UpdatedAt, tenantID, msg.PairEvidence, msg.SenderAltJID); err != nil {
 		return CachedMessage{}, err
 	}
 	if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now); err != nil {
@@ -347,7 +373,7 @@ const cachedMessageColumns = `
   connection_id, device_id, chat_jid, id, seq, sender_jid, sender_display_name,
   content, timestamp, timestamp_ms, is_from_me, media_type, reactions_json,
   context_metadata, filename, url, file_length, is_revoked, revoked_at, revoked_by,
-  is_edited, edited_at, is_unread_candidate, cached_at, updated_at`
+  is_edited, edited_at, is_unread_candidate, cached_at, updated_at, pair_evidence, sender_alt_jid`
 
 func scanCachedMessage(row interface{ Scan(...any) error }) (*CachedMessage, error) {
 	var m CachedMessage
@@ -358,7 +384,7 @@ func scanCachedMessage(row interface{ Scan(...any) error }) (*CachedMessage, err
 		&m.SenderJID, &m.SenderDisplayName, &m.Content, &m.Timestamp, &m.TimestampMs,
 		&isFromMe, &m.MediaType, &m.ReactionsJSON, &m.ContextMetadata,
 		&m.Filename, &m.URL, &m.FileLength, &isRevoked, &revokedAt, &revokedBy,
-		&isEdited, &editedAt, &isUnread, &m.CachedAt, &m.UpdatedAt)
+		&isEdited, &editedAt, &isUnread, &m.CachedAt, &m.UpdatedAt, &m.PairEvidence, &m.SenderAltJID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

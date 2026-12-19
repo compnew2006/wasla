@@ -49,11 +49,12 @@ func TestBlastRound14LIDEvidenceQuality(t *testing.T) {
 	// Incoming valid single evidence: LID chat, phone sender
 	// (SenderAlt addressing) — link works as before.
 	phone2, lid2 := "966500000002", "555001002"
-	seed(`INSERT INTO cached_messages
-		(connection_id, device_id, chat_jid, id, seq, sender_jid, content,
-		 timestamp, timestamp_ms, cached_at, updated_at, tenant_id, is_from_me)
-		VALUES ('', 'dev-1', ?, 'in-r14c', 9001, ?, 'hi', '', 1000, 1, 1, 'tnt_b', 0)`,
-		lid2+"@lid", phone2+"@s.whatsapp.net")
+	_, err = st.UpsertCachedMessages(ctx, "tnt_b", []store.CachedMessage{{
+		DeviceID: "dev-1", ChatJID: lid2 + "@lid", ID: "in-r14c",
+		SenderJID: lid2 + "@lid", SenderAltJID: phone2 + "@s.whatsapp.net",
+		Content: "hi", TimestampMs: 1000,
+	}}, store.UpsertCachedOptions{})
+	require.NoError(t, err)
 	keys, err = st.BlastIdentityKeys(ctx, "tnt_b", phone2, "")
 	require.NoError(t, err)
 	require.Contains(t, keys, "lid:"+lid2, "incoming evidenced pair still expands")

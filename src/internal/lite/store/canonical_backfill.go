@@ -805,3 +805,51 @@ func repairStopScopesAndBackfill(tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// addLinkEvidenceProvenance is migration 027's apply step:
+// provenance columns, guarded for partial legacy databases
+// missing a table (and idempotent if a column already exists).
+func addLinkEvidenceProvenance(tx *sql.Tx) error {
+	for _, col := range []struct{ table, name, ddl string }{
+		{"blast_lid_links", "evidence",
+			"ALTER TABLE blast_lid_links ADD COLUMN evidence TEXT NOT NULL DEFAULT ''"},
+		{"cached_messages", "pair_evidence",
+			"ALTER TABLE cached_messages ADD COLUMN pair_evidence INTEGER NOT NULL DEFAULT 0"},
+		{"cached_messages", "sender_alt_jid",
+			"ALTER TABLE cached_messages ADD COLUMN sender_alt_jid TEXT NOT NULL DEFAULT ''"},
+	} {
+		if !tableExists(tx, col.table) {
+			continue
+		}
+		rows, err := tx.Query("PRAGMA table_info(" + col.table + ")")
+		if err != nil {
+			return err
+		}
+		exists := false
+		for rows.Next() {
+			var cid int
+			var name, typ string
+			var notNull, pk int
+			var dflt any
+			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if name == col.name {
+				exists = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		if exists {
+			continue
+		}
+		if _, err := tx.Exec(col.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}

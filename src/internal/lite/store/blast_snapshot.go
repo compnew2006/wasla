@@ -88,33 +88,52 @@ func CanonicalCachedJID(jid string) string {
 	return key + "@s.whatsapp.net"
 }
 
-// cachedIdentityPair reports whether a cached_messages row's
-// (chat_jid, sender_jid) addressing can name a phone<->LID pair
-// — exactly the rows the identity expander reads as evidence:
-// INCOMING rows only (round 14 follow-up: an outgoing row's
-// chat is the recipient and its sender is the device owner,
-// different parties, never link evidence). Only such rows can
-// change identity expansion, so only they register; ordinary
-// phone-chat or LID-chat traffic does not churn the snapshot
-// generation.
-func cachedIdentityPair(chatJID, senderJID string, isFromMe bool) bool {
+// pairEvidenceVerdict is the ONE link-evidence rule, applied
+// at cache write and honored at cache read (round 14
+// follow-up 3, Instinct on #280): an incoming 1:1 row whose
+// chat/sender/sender-alt forms all name the same party (at
+// most one distinct phone and one distinct LID, both present)
+// is proven pair evidence (1); conflicting forms — different
+// parties across chat vs sender/alt — are rejected (-1) and
+// must never become a link source after caching; outgoing
+// rows (chat=recipient, sender=device owner) and rows without
+// a phone<->LID pair carry no evidence (0). The STOP parser
+// applies the identical consistency rule to the same fields.
+func pairEvidenceVerdict(chatJID, senderJID, senderAltJID string, isFromMe bool) int64 {
 	if isFromMe {
-		return false
+		return 0
 	}
-	chatKey, chatOK := CanonicalBlastIdentity(chatJID)
-	senderKey, senderOK := CanonicalBlastIdentity(senderJID)
-	if !chatOK || !senderOK {
-		return false
+	if _, ok := CanonicalBlastIdentity(chatJID); !ok {
+		return 0 // not a 1:1 chat: no pair evidence
 	}
-	return strings.HasPrefix(chatKey, "lid:") != strings.HasPrefix(senderKey, "lid:")
+	phones := map[string]bool{}
+	lids := map[string]bool{}
+	for _, jid := range []string{chatJID, senderJID, senderAltJID} {
+		key, ok := CanonicalBlastIdentity(jid)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(key, "lid:") {
+			lids[key] = true
+		} else {
+			phones[key] = true
+		}
+	}
+	if len(phones) > 1 || len(lids) > 1 {
+		return -1 // conflicting forms: rejected as evidence
+	}
+	if len(phones) == 1 && len(lids) == 1 {
+		return 1
+	}
+	return 0
 }
 
 // beginBlastSuppressionWriteForCached registers a cached-message
-// write iff any row carries a phone<->LID addressing pair; the
+// write iff any row carries a proven phone<->LID pair; the
 // returned done func is always safe to call.
 func beginBlastSuppressionWriteForCached(msgs ...CachedMessage) func() {
 	for _, msg := range msgs {
-		if cachedIdentityPair(msg.ChatJID, msg.SenderJID, msg.IsFromMe) {
+		if msg.PairEvidence == 1 {
 			return BeginBlastSuppressionWrite()
 		}
 	}
@@ -122,17 +141,27 @@ func beginBlastSuppressionWriteForCached(msgs ...CachedMessage) func() {
 }
 
 // cachedPairKeys is the canonical phone<->LID pair a cached row
-// evidences, or "" when the row carries no pair.
-func cachedPairKeys(chatJID, senderJID string, isFromMe bool) string {
-	if !cachedIdentityPair(chatJID, senderJID, isFromMe) {
+// proves, or "" when the row is not proven pair evidence.
+func cachedPairKeys(msg CachedMessage) string {
+	if msg.PairEvidence != 1 {
 		return ""
 	}
-	chatKey, _ := CanonicalBlastIdentity(chatJID)
-	senderKey, _ := CanonicalBlastIdentity(senderJID)
-	if chatKey > senderKey {
-		chatKey, senderKey = senderKey, chatKey
+	var phone, lid string
+	for _, jid := range []string{msg.ChatJID, msg.SenderJID, msg.SenderAltJID} {
+		key, ok := CanonicalBlastIdentity(jid)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(key, "lid:") {
+			lid = key
+		} else {
+			phone = key
+		}
 	}
-	return chatKey + "|" + senderKey
+	if phone == "" || lid == "" {
+		return ""
+	}
+	return phone + "|" + lid
 }
 
 // blastSuppressionWriteReg is a lazily-started snapshot

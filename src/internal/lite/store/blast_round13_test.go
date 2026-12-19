@@ -133,7 +133,7 @@ func TestBlastRound13LegacyVariantRowsBackfillAndBind(t *testing.T) {
 		require.Contains(t, keys, phone, phase+": variant link expands LID->phone")
 		resolved, err := st.BlastPhoneForLID(ctx, "tnt_r13", lid+":4@lid")
 		require.NoError(t, err, phase)
-		require.Equal(t, phone, resolved, phase)
+		require.Equal(t, "", resolved, phase+": legacy link unproven, unresolved until re-proven")
 		blocked, err := st.BlastBlockedJIDs(ctx, "tnt_r13", "", "dev-1",
 			[]string{"966500000005@s.whatsapp.net"})
 		require.NoError(t, err, phase)
@@ -143,8 +143,8 @@ func TestBlastRound13LegacyVariantRowsBackfillAndBind(t *testing.T) {
 		require.True(t, isBlocked, phase)
 		unresolved, err := st.BlastUnresolvedLIDOptOut(ctx, "tnt_r13", "", "dev-1")
 		require.NoError(t, err, phase)
-		require.False(t, unresolved,
-			phase+": LID STOP resolved through variant link, no device pause")
+		require.True(t, unresolved,
+			phase+": legacy unproven link does not lift unresolved-LID pause")
 		optedOut, err := st.IsBlastOptedOut(ctx, "tnt_r13", "+966500000003")
 		require.NoError(t, err, phase)
 		require.True(t, optedOut, phase+": variant opt-out binds")

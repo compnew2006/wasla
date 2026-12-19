@@ -85,7 +85,7 @@ func TestMigration013CreatesSettings(t *testing.T) {
 	ctx := context.Background()
 	v, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 26, v)
+	require.Equal(t, 27, v)
 	tenant, err := st.CreateTenant(ctx, &store.Tenant{Name: "M013"})
 	require.NoError(t, err)
 	require.NoError(t, st.SetSetting(ctx, tenant.ID, "k", "v"))

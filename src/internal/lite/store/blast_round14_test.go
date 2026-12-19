@@ -135,12 +135,12 @@ func TestBlastRound14LiteralLIDFormsBind(t *testing.T) {
 	// + AD-variant LID sender. No blast_lid_links rows.
 	seed(`INSERT INTO cached_messages
 		(connection_id, device_id, chat_jid, id, seq, sender_jid, content,
-		 timestamp, timestamp_ms, cached_at, updated_at, tenant_id)
-		VALUES ('', 'dev-1', '966500000777', 'r14-a', 1, '555000888@lid', 'hi', '', 1000, 1, 1, 'tnt_a')`)
+		 timestamp, timestamp_ms, cached_at, updated_at, tenant_id, pair_evidence)
+		VALUES ('', 'dev-1', '966500000777', 'r14-a', 1, '555000888@lid', 'hi', '', 1000, 1, 1, 'tnt_a', 1)`)
 	seed(`INSERT INTO cached_messages
 		(connection_id, device_id, chat_jid, id, seq, sender_jid, content,
-		 timestamp, timestamp_ms, cached_at, updated_at, tenant_id)
-		VALUES ('', 'dev-1', '+966500000778', 'r14-b', 2, '555000999:2@lid', 'hi', '', 1000, 1, 1, 'tnt_a')`)
+		 timestamp, timestamp_ms, cached_at, updated_at, tenant_id, pair_evidence)
+		VALUES ('', 'dev-1', '+966500000778', 'r14-b', 2, '555000999:2@lid', 'hi', '', 1000, 1, 1, 'tnt_a', 1)`)
 	keys, err := st.BlastIdentityKeys(ctx, "tnt_a", "966500000777", "")
 	require.NoError(t, err)
 	require.Contains(t, keys, "lid:555000888", "bare-phone cached pair expands")

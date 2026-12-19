@@ -98,7 +98,10 @@ func allDigits(s string) bool {
 // phone. This is the single key expansion preview, opt-out removal,
 // and the engine share.
 // blastLIDLink is one canonical phone<->LID link.
-type blastLIDLink struct{ phone, lid string }
+type blastLIDLink struct {
+	phone, lid string
+	proven     bool
+}
 
 // blastLIDLinksTx returns the tenant's links with BOTH sides
 // canonicalized (round 13): stored rows in variant forms
@@ -109,15 +112,15 @@ type blastLIDLink struct{ phone, lid string }
 // table is per-tenant learned links, scanned whole.
 func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]blastLIDLink, error) {
 	rows, err := ex.QueryContext(ctx,
-		"SELECT phone, lid FROM blast_lid_links WHERE tenant_id = ?", tenantID)
+		"SELECT phone, lid, evidence FROM blast_lid_links WHERE tenant_id = ?", tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var out []blastLIDLink
 	for rows.Next() {
-		var phone, lid string
-		if err := rows.Scan(&phone, &lid); err != nil {
+		var phone, lid, evidence string
+		if err := rows.Scan(&phone, &lid, &evidence); err != nil {
 			return nil, err
 		}
 		phoneKey, phoneOK := CanonicalBlastIdentity(phone)
@@ -125,7 +128,7 @@ func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 		if !phoneOK || strings.HasPrefix(phoneKey, "lid:") || !lidOK {
 			continue // unparseable stored form names nobody provably
 		}
-		out = append(out, blastLIDLink{phone: phoneKey, lid: lidDigits})
+		out = append(out, blastLIDLink{phone: phoneKey, lid: lidDigits, proven: evidence == "evidenced"})
 	}
 	return out, rows.Err()
 }
@@ -144,10 +147,19 @@ func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 // (whatsmeow SenderAlt addressing captured into sender_jid).
 // An OUTGOING row's chat is the recipient and its sender is
 // the device owner — different parties — so outgoing
-// chat+sender NEVER creates a link. blast_lid_links rows are
-// written only from evidenced pairs (inbound STOP addressing
-// with consistent forms, SenderAlt, whatsmeow LID-store
-// resolver, validated STOP-outbox identity set).
+// chat+sender NEVER creates a link. One rule ingest->cache
+// (follow-up 3, Instinct on #280): the cache write stores the
+// ingest evidence verdict (pair_evidence) computed from
+// chat/sender/sender-alt with the same consistency rule the
+// STOP parser uses, and the expander reads only proven rows —
+// an event rejected as evidence can never become a link
+// source after caching. Legacy provenance: pre-027 cached
+// pairs (pair_evidence=0) and blast_lid_links rows without
+// evidence='evidenced' are UNPROVEN candidates: they bind
+// suppression fail-closed (expand) but never resolve identity
+// or lift the unresolved-LID pause until re-proven by a valid
+// evidenced pair (LinkBlastLID upgrade or proven cached row).
+// No STOP is dropped by this policy.
 //
 // Ambiguity: a LID with multiple candidate phones (or a phone
 // with multiple candidate LIDs) is UNRESOLVED. Suppression
@@ -158,16 +170,24 @@ func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 // stays up. Non-suppression matching (read state / preview)
 // uses expandResolved, which only follows unambiguous pairs.
 type blastIdentityExpander struct {
-	byPhone map[string][]string // phone -> lid digits
-	byLID   map[string][]string // lid digits -> phones
+	byPhone map[string][]string // phone -> lid digits (all candidates)
+	byLID   map[string][]string // lid digits -> phones (all candidates)
+	// proven pairs only: evidenced links + pair_evidence=1
+	// cached rows. Unproven legacy candidates bind suppression
+	// (expand) but never resolve identity.
+	proven map[[2]string]bool // {phone, lid}
 }
 
 func loadBlastIdentityExpander(ctx context.Context, ex blastQuerier, tenantID string) (*blastIdentityExpander, error) {
 	e := &blastIdentityExpander{
 		byPhone: map[string][]string{},
 		byLID:   map[string][]string{},
+		proven:  map[[2]string]bool{},
 	}
-	add := func(phone, lid string) {
+	add := func(phone, lid string, proven bool) {
+		if proven {
+			e.proven[[2]string{phone, lid}] = true
+		}
 		for _, existing := range e.byPhone[phone] {
 			if existing == lid {
 				return
@@ -181,36 +201,48 @@ func loadBlastIdentityExpander(ctx context.Context, ex blastQuerier, tenantID st
 		return nil, err
 	}
 	for _, link := range links {
-		add(link.phone, link.lid)
+		add(link.phone, link.lid, link.proven)
 	}
-	// Incoming rows only: outgoing chat (recipient) + sender
-	// (device owner) are different parties, never link evidence.
+	// Proven cached pairs only (pair_evidence=1, the ingest
+	// verdict): a rejected/conflicting event (-1), an outgoing
+	// row, and a pre-027 unknown-provenance row (0) are never
+	// link evidence at read time either — one rule ingest->cache.
 	rows, err := ex.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND is_from_me = 0`, tenantID)
+SELECT DISTINCT chat_jid, sender_jid, sender_alt_jid FROM cached_messages
+WHERE tenant_id = ? AND is_from_me = 0 AND pair_evidence = 1`, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var chat, sender string
-		if err := rows.Scan(&chat, &sender); err != nil {
+		var chat, sender, senderAlt string
+		if err := rows.Scan(&chat, &sender, &senderAlt); err != nil {
 			return nil, err
 		}
-		chatKey, chatOK := CanonicalBlastIdentity(chat)
-		senderKey, senderOK := CanonicalBlastIdentity(sender)
-		if !chatOK || !senderOK {
-			continue
+		// Proven row: exactly one phone + one LID across
+		// chat/sender/sender-alt (the verdict guaranteed it;
+		// re-derive defensively).
+		var phone, lid string
+		consistent := true
+		for _, jid := range []string{chat, sender, senderAlt} {
+			key, ok := CanonicalBlastIdentity(jid)
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(key, "lid:") {
+				if lid != "" && lid != strings.TrimPrefix(key, "lid:") {
+					consistent = false
+				}
+				lid = strings.TrimPrefix(key, "lid:")
+			} else {
+				if phone != "" && phone != key {
+					consistent = false
+				}
+				phone = key
+			}
 		}
-		chatLID := strings.HasPrefix(chatKey, "lid:")
-		senderLID := strings.HasPrefix(senderKey, "lid:")
-		if chatLID == senderLID {
-			continue // not a phone<->LID pair
-		}
-		if chatLID {
-			add(senderKey, strings.TrimPrefix(chatKey, "lid:"))
-		} else {
-			add(chatKey, strings.TrimPrefix(senderKey, "lid:"))
+		if consistent && phone != "" && lid != "" {
+			add(phone, lid, true)
 		}
 	}
 	return e, rows.Err()
@@ -271,16 +303,30 @@ func (e *blastIdentityExpander) expandResolved(keys []string) []string {
 	for _, k := range keys {
 		if strings.HasPrefix(k, "lid:") {
 			lid := strings.TrimPrefix(k, "lid:")
-			if phones := e.byLID[lid]; len(phones) == 1 && len(e.byPhone[phones[0]]) == 1 {
+			if phones := e.byLID[lid]; len(phones) == 1 && len(e.byPhone[phones[0]]) == 1 &&
+				e.proven[[2]string{phones[0], lid}] {
 				add(phones[0])
 			}
 		} else {
-			if lids := e.byPhone[k]; len(lids) == 1 && len(e.byLID[lids[0]]) == 1 {
+			if lids := e.byPhone[k]; len(lids) == 1 && len(e.byLID[lids[0]]) == 1 &&
+				e.proven[[2]string{k, lids[0]}] {
 				add("lid:" + lids[0])
 			}
 		}
 	}
 	return out
+}
+
+// resolvedLIDPhone returns the LID's phone only when identity
+// is proven and unambiguous: exactly one candidate phone and
+// that pair is proven (evidenced link or proven cached pair).
+// Unproven legacy candidates and ambiguity stay unresolved.
+func (e *blastIdentityExpander) resolvedLIDPhone(lid string) (string, bool) {
+	phones := e.byLID[lid]
+	if len(phones) == 1 && e.proven[[2]string{phones[0], lid}] {
+		return phones[0], true
+	}
+	return "", false
 }
 
 func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
