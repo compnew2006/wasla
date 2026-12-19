@@ -389,7 +389,7 @@ WHERE tenant_id = ? AND user_id = ? AND connection_id = ? AND device_id = ?`,
 		rs.ManualUnread = manual != 0
 		rs.UpdatedAt = fromUnix(updated)
 		if key, ok := CanonicalBlastIdentity(rs.ChatJID); ok {
-			for _, k := range expander.expand([]string{key}) {
+			for _, k := range expander.expandResolved([]string{key}) {
 				merge(chatFormForIdentityKey(k), rs)
 			}
 		} else {

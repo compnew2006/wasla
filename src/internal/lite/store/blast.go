@@ -1558,7 +1558,10 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 			if !strings.HasPrefix(key, "lid:") {
 				continue
 			}
-			if len(expander.byLID[strings.TrimPrefix(key, "lid:")]) == 0 {
+			// Exactly one candidate phone resolves the LID; zero or
+			// multiple candidates stay unresolved (fail-closed pause,
+			// never a first-candidate pick).
+			if len(expander.byLID[strings.TrimPrefix(key, "lid:")]) != 1 {
 				_ = rows.Close()
 				return true, nil
 			}
@@ -2746,7 +2749,9 @@ func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (str
 	if err != nil {
 		return "", err
 	}
-	if phones := expander.byLID[lidDigits]; len(phones) > 0 {
+	// Ambiguous LID (multiple candidate phones): unresolved —
+	// never return the first candidate as if it were proven.
+	if phones := expander.byLID[lidDigits]; len(phones) == 1 {
 		return phones[0], nil
 	}
 	return "", nil

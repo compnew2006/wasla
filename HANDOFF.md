@@ -1508,3 +1508,36 @@ spelling. Acceptance evidence: blast_round14b_test.go (store)
 Blast remains LOCKED behind LITE_BLAST_FEATURE_GATE;
 needs-browser (preview/create UI walk) + needs-live-test
 (real send/STOP/LID) owed; no activation claim.
+
+Round 14 follow-up (Instinct on #278; scope-union and
+literal-filter fixes accepted, Blast closed, not an activation
+approval): LID link evidence quality. Valid link evidence is
+only: (a) blast_lid_links rows written from evidenced pairs —
+inbound STOP addressing with consistent chat/sender/SenderAlt
+forms, whatsmeow LID-store resolver, validated STOP-outbox
+identity set; (b) cached addressing pairs on INCOMING 1:1 rows
+(chat and sender name the same remote party in two forms).
+Unsafe inference removed: outgoing cached rows (chat =
+recipient, sender = device owner, different parties) no longer
+create or resolve a link in the identity expander, and the
+snapshot guard registers pair changes under the same
+incoming-only definition. Inbound STOP addressing with
+conflicting forms (>1 distinct phone or LID across
+chat/sender/alt) learns no link and keys by the chat form
+alone. Ambiguity is unresolved, never a first-candidate pick:
+BlastPhoneForLID returns "" for a multi-candidate LID and the
+unresolved-LID device pause stays up; suppression expansion
+is transitive and fail-closed, so a STOP/block on the LID or
+on one candidate binds both candidates in preview, create and
+the send decision (latest-STOP included). Read-state and
+last-message-preview matching follows unambiguous pairs only,
+so ambiguous candidates never merge each other's state.
+Acceptance evidence: blast_round14c_test.go (store: outgoing
+no-link/unresolved, incoming single evidence works, ambiguous
+unresolved + both-candidate block/STOP), service
+blast_round14c_test.go (preview/create/send refuse both
+candidates) and blast_round14c_internal_test.go (conflicting
+STOP addressing vs consistent SenderAlt). Blast remains
+LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
+(preview/create UI walk) + needs-live-test (real
+send/STOP/LID) owed; no activation claim.
