@@ -418,9 +418,16 @@ func RegisterBlastRoutes(r fiber.Router, svc *service.BlastService) {
 		// blocks must never answer bare success. The body
 		// always states the outcome explicitly:
 		// {removed, still_suppressed, warning?}; still
-		// suppressed answers 409 BLAST_OPT_OUT_STILL_SUPPRESSED
-		// (additive fields — the pinned UI treats any 2xx as
-		// done and surfaces 409 codes; no dist change needed).
+		// suppressed answers 409 BLAST_OPT_OUT_STILL_SUPPRESSED.
+		// Round 17 UI-compat check (pinned Gowa-Lite 7873354):
+		// deleteBlastOptOut awaits the DELETE and ignores the
+		// body, and axios resolves any 2xx, so the normal
+		// 200 JSON (removed:true, still_suppressed:false) is
+		// compatible with the old 204 expectation; but a 409
+		// rejected into a generic error toast with no list
+		// invalidation even when the record WAS removed — the
+		// UI now reads {removed, still_suppressed} and warns
+		// honestly (Gowa-Lite fix + pin rebuild, round 17).
 		removal, err := svc.RemoveOptOutWithState(ctx, service.SessionUserFromLocals(c), decodedParam(c, "phone"))
 		if err != nil && removal == nil {
 			return writeError(c, err)
@@ -430,7 +437,15 @@ func RegisterBlastRoutes(r fiber.Router, svc *service.BlastService) {
 			"still_suppressed": removal.StillSuppressed,
 		}
 		if removal.StillSuppressed {
-			results["warning"] = "opt-out record removed, but the recipient is still suppressed by a STOP on an unproven identity link; sends remain blocked until the identity is proven and consent postdates that STOP"
+			// Round 17: the warning must match what actually
+			// happened — the file-side refusal deletes NOTHING
+			// (removed:false), so it must never claim a record
+			// was removed.
+			if removal.Removed {
+				results["warning"] = "opt-out record removed, but the recipient is still suppressed by a STOP on an unproven identity link; sends remain blocked until the identity is proven and consent postdates that STOP"
+			} else {
+				results["warning"] = "opt-out record was NOT removed: the recipient is still suppressed by a STOP on an unproven identity link, so nothing was deleted; sends remain blocked until the identity is proven and consent postdates that STOP"
+			}
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"code":    "BLAST_OPT_OUT_STILL_SUPPRESSED",
 				"message": "recipient is still suppressed by a STOP on an unproven identity link",

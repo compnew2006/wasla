@@ -726,8 +726,37 @@ type blastFileStopVerdict struct {
 	consentPhones []string
 }
 
+// blastPairUnambiguousFunc checks a file record's proven pair
+// against the DB's current identity state (round 17): proven
+// evidence in the record is not enough on its own — a competing
+// link learned after the file was written (another phone for the
+// LID, or another LID for the phone) makes the identity
+// ambiguous, exactly as the DB-side resolution rule
+// (resolvedLIDPhone: proven + unique in both directions) would
+// judge the drained record. File and DB resolution must agree.
+type blastPairUnambiguousFunc func(phone, lid string) (bool, error)
+
+// blastPairChecker is blastPairUnambiguousFunc over the store,
+// memoized per pair within one file pass.
+func blastPairChecker(ctx context.Context, st *store.Store, tenantID string) blastPairUnambiguousFunc {
+	cache := map[[2]string]bool{}
+	return func(phone, lid string) (bool, error) {
+		key := [2]string{phone, lid}
+		if v, ok := cache[key]; ok {
+			return v, nil
+		}
+		v, err := st.BlastPairUnambiguousInDB(ctx, tenantID, phone, lid)
+		if err != nil {
+			return false, err
+		}
+		cache[key] = v
+		return v, nil
+	}
+}
+
 func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
-	tenantID string, full, resolved []string) blastFileStopVerdict {
+	tenantID string, full, resolved []string,
+	pairUnambiguous blastPairUnambiguousFunc) (blastFileStopVerdict, error) {
 	fullSet := map[string]bool{}
 	for _, k := range full {
 		fullSet[k] = true
@@ -756,12 +785,29 @@ func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
 			continue
 		}
 		primary, _ := store.CanonicalBlastIdentity(entry.Key)
-		trustedPhone, _, trusted := entry.identityPair()
+		trustedPhone, trustedLID, trusted := entry.identityPair()
+		if trusted {
+			// Round 17: the record's proven pair must still be
+			// unambiguous against the DB's current links — a
+			// competing link learned after the file was written
+			// demotes it to unproven for resolution/consent
+			// (suppression still binds fail-closed), matching
+			// the DB-side rule for the drained record.
+			unambiguous, err := pairUnambiguous(trustedPhone, trustedLID)
+			if err != nil {
+				return blastFileStopVerdict{}, err
+			}
+			if !unambiguous {
+				trusted = false
+			}
+		}
 		// Round 16: a pre-027 record asserting an unproven
 		// candidate pair is unliftable WHATEVER its primary key
 		// form — the old writer could key a LID-origin STOP by
 		// phone, and that phone form is not proven identity, so
 		// consent on it must not lift the STOP before re-proof.
+		// Round 17: a proven pair demoted by a competing DB link
+		// is unliftable the same way until ambiguity clears.
 		if _, _, candidate := entry.candidatePair(); candidate && !trusted {
 			verdict.unliftable = true
 			continue
@@ -794,7 +840,7 @@ func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
 			}
 		}
 	}
-	return verdict
+	return verdict, nil
 }
 
 // blastFileStopVerdictForRecipient reads the outbox once and
@@ -810,7 +856,8 @@ func blastFileStopVerdictForRecipient(ctx context.Context, st *store.Store,
 	if err != nil {
 		return blastFileStopVerdict{}, err
 	}
-	return blastFileStopVerdictInEntries(entries, tenantID, full, resolved), nil
+	return blastFileStopVerdictInEntries(entries, tenantID, full, resolved,
+		blastPairChecker(ctx, st, tenantID))
 }
 
 // blastFileStopVerdicts classifies file STOPs for preview/create
@@ -833,7 +880,11 @@ func blastFileStopVerdicts(ctx context.Context, st *store.Store,
 		if err != nil {
 			return nil, nil, err
 		}
-		verdict := blastFileStopVerdictInEntries(entries, tenantID, full, resolved)
+		verdict, err := blastFileStopVerdictInEntries(entries, tenantID, full, resolved,
+			blastPairChecker(ctx, st, tenantID))
+		if err != nil {
+			return nil, nil, err
+		}
 		if !verdict.liftableAt.IsZero() {
 			liftable[phone] = verdict.liftableAt
 		}
@@ -860,7 +911,24 @@ func blastFileUnresolvedLIDInEntries(ctx context.Context, st *store.Store,
 		// evidence version) is resolved/recipient-scoped. A
 		// pre-027 record's unverified pair does not lift the
 		// pause; a proven DB link still can (checked below).
-		if _, _, paired := entry.identityPair(); paired {
+		// Round 17: the trusted pair must ALSO still be
+		// unambiguous against the DB's current links (proven +
+		// unique in both directions, the DB-side rule) — a
+		// competing link learned after the file was written
+		// keeps the device pause, exactly as the drained DB
+		// record would; file and DB resolution never disagree.
+		if pairPhone, pairLID, paired := entry.identityPair(); paired {
+			unambiguous, err := st.BlastPairUnambiguousInDB(ctx, tenantID, pairPhone, pairLID)
+			if err != nil {
+				return false, err
+			}
+			if unambiguous {
+				continue
+			}
+			if entry.DeviceID == "" ||
+				(entry.DeviceID == deviceID && entry.ConnectionID == connectionID) {
+				return true, nil
+			}
 			continue
 		}
 		// Round 16: a pre-027 record with an unproven candidate
@@ -944,7 +1012,11 @@ func blastFileSuppressionState(ctx context.Context, st *store.Store,
 	if err != nil {
 		return blastFileStopVerdict{}, false, err
 	}
-	verdict := blastFileStopVerdictInEntries(entries, tenantID, full, resolved)
+	verdict, err := blastFileStopVerdictInEntries(entries, tenantID, full, resolved,
+		blastPairChecker(ctx, st, tenantID))
+	if err != nil {
+		return blastFileStopVerdict{}, false, err
+	}
 	unresolved, err := blastFileUnresolvedLIDInEntries(ctx, st, entries, tenantID, connectionID, deviceID)
 	return verdict, unresolved, err
 }
