@@ -1599,6 +1599,25 @@ SELECT 1;
 `,
 		apply: repairStopScopesAndBackfill,
 	},
+	{
+		version: 27,
+		name:    "027_link_evidence_provenance",
+		sql: `
+-- Blast round 14 follow-up 3 (Instinct on #280). One evidence
+-- rule from ingest to cache: cached_messages.pair_evidence is
+-- the ingest verdict for the row's addressing (1 = proven
+-- consistent incoming phone<->LID pair, -1 = rejected
+-- conflicting forms, 0 = unknown/no pair; pre-027 rows are
+-- unknown provenance and are NOT link evidence until
+-- re-proven). blast_lid_links.evidence marks provenance:
+-- 'evidenced' rows were written from a proven pair; legacy
+-- rows ('' ) are unproven candidates — they still bind
+-- suppression fail-closed but never resolve identity or lift
+-- an unresolved-LID pause until re-proven. Blast gate-locked.
+SELECT 1;
+`,
+		apply: addLinkEvidenceProvenance,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending

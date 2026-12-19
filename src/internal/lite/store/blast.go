@@ -1558,10 +1558,10 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 			if !strings.HasPrefix(key, "lid:") {
 				continue
 			}
-			// Exactly one candidate phone resolves the LID; zero or
-			// multiple candidates stay unresolved (fail-closed pause,
-			// never a first-candidate pick).
-			if len(expander.byLID[strings.TrimPrefix(key, "lid:")]) != 1 {
+			// Only a proven unambiguous candidate resolves the
+			// LID; zero, multiple, or unproven-legacy candidates
+			// stay unresolved (fail-closed pause, never a pick).
+			if _, resolved := expander.resolvedLIDPhone(strings.TrimPrefix(key, "lid:")); !resolved {
 				_ = rows.Close()
 				return true, nil
 			}
@@ -2732,9 +2732,13 @@ func (s *Store) LinkBlastLID(ctx context.Context, tenantID, phone, lid string) e
 		return nil
 	}
 	phone, lid = phoneKey, lidDigits
+	// Callers pass only evidenced pairs; writing one re-proves
+	// a legacy unproven row for the same pair.
 	_, err := s.db.ExecContext(ctx, `
-INSERT OR IGNORE INTO blast_lid_links (tenant_id, phone, lid, created_at)
-VALUES (?, ?, ?, ?)`, tenantID, phone, lid, unix(time.Now().UTC()))
+INSERT INTO blast_lid_links (tenant_id, phone, lid, created_at, evidence)
+VALUES (?, ?, ?, ?, 'evidenced')
+ON CONFLICT(tenant_id, phone, lid) DO UPDATE SET evidence = 'evidenced'`,
+		tenantID, phone, lid, unix(time.Now().UTC()))
 	return err
 }
 
@@ -2749,10 +2753,10 @@ func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (str
 	if err != nil {
 		return "", err
 	}
-	// Ambiguous LID (multiple candidate phones): unresolved —
-	// never return the first candidate as if it were proven.
-	if phones := expander.byLID[lidDigits]; len(phones) == 1 {
-		return phones[0], nil
+	// Ambiguous or unproven-legacy LID: unresolved — never
+	// return a candidate as if it were proven.
+	if phone, ok := expander.resolvedLIDPhone(lidDigits); ok {
+		return phone, nil
 	}
 	return "", nil
 }

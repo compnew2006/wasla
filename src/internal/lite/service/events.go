@@ -694,6 +694,10 @@ func (e *EventIngest) Ingest(ctx context.Context, evt IngestEvent) error {
 			return nil
 		}
 		msg := *evt.Message
+		// Sender-alt addressing travels into the cache write so
+		// the pair-evidence verdict sees the same fields the
+		// STOP parser judged (one rule ingest->cache).
+		msg.SenderAltJID = evt.SenderAltJID
 		// Group/newsletter/status messages are cached like DMs on
 		// purpose: the #/groups screen's unread counts and message
 		// view read cached_messages (ListCachedGroupChatRefs).

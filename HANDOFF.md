@@ -1565,3 +1565,40 @@ counters). Blast remains LOCKED behind
 LITE_BLAST_FEATURE_GATE; needs-browser (preview/create UI
 walk) + needs-live-test (real send/STOP/LID) owed; no
 activation claim.
+
+Round 14 follow-up 3 (Instinct on #280; outgoing-pair and
+multi-candidate items closed, Blast closed): one evidence
+rule from ingest to cache, plus legacy provenance policy
+(migration 027). The cache write stores the ingest verdict
+in cached_messages.pair_evidence (1 proven consistent
+incoming phone<->LID pair, -1 rejected conflicting
+chat/sender/sender-alt forms, 0 unknown/no pair;
+sender_alt_jid persisted), computed by pairEvidenceVerdict
+with the identical consistency rule the STOP parser applies
+to the same fields, and the identity expander reads only
+pair_evidence=1 rows — an event rejected as evidence can
+never become a link source after caching in preview, create,
+send-decision or STOP-lift paths. A rejected verdict is
+sticky against alt-less copies of the same pair; a copy
+carrying sender-alt re-judges. Legacy provenance policy:
+pre-027 cached pairs (pair_evidence=0) and blast_lid_links
+rows without evidence='evidenced' are unproven candidates —
+they still bind suppression fail-closed (STOP/block on the
+LID excludes the candidate), but they never resolve identity
+(BlastPhoneForLID returns ""), never lift the
+unresolved-LID device pause, and never merge read-state,
+until re-proven by an evidenced pair (LinkBlastLID writes
+evidence='evidenced', upgrading a legacy row; a consistent
+incoming cached copy re-proves a legacy pair). No STOP row
+is dropped or weakened by the policy; the cost is
+fail-closed pauses until re-proof. Acceptance evidence:
+blast_round14e_test.go in store (rejected conflict cached
+with -1 and no link/unresolved stays; legacy wrong sole
+link unresolved + suppression binds + re-proven resolves
+with STOP intact; legacy cached pair unknown until
+re-proven) and service (conflicting STOP event cached, no
+link, preview excludes both candidates, lift by phone form
+does not lift; legacy wrong link makes nobody eligible).
+Blast remains LOCKED behind LITE_BLAST_FEATURE_GATE;
+needs-browser (preview/create UI walk) + needs-live-test
+(real send/STOP/LID) owed; no activation claim.
