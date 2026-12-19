@@ -67,6 +67,10 @@ type PendingAwayReply struct {
 	JID          string `json:"jid"`
 	ScheduledAt  int64  `json:"scheduled_at"`
 	CreatedAt    int64  `json:"created_at"`
+	// ClaimedAt (round 20) is set atomically when a fire starts:
+	// a claimed row is never re-armed or re-fired, so a delete
+	// failure after the fire can never reschedule the reply.
+	ClaimedAt int64 `json:"claimed_at"`
 }
 
 // AwayReplyLogEntry is one customer's away-reply state (Lite
@@ -303,8 +307,8 @@ ON CONFLICT(tenant_id, connection_id, device_id, jid) DO UPDATE SET last_sent_at
 // tenant before sending anything.
 func (s *Store) ListPendingAwayReplies(ctx context.Context) ([]*PendingAwayReply, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at
-  FROM pending_away_replies ORDER BY scheduled_at ASC`)
+SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at, claimed_at
+  FROM pending_away_replies WHERE claimed_at = 0 ORDER BY scheduled_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +316,7 @@ SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at
 	out := []*PendingAwayReply{}
 	for rows.Next() {
 		var p PendingAwayReply
-		if err := rows.Scan(&p.ID, &p.TenantID, &p.ConnectionID, &p.DeviceID, &p.JID, &p.ScheduledAt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.TenantID, &p.ConnectionID, &p.DeviceID, &p.JID, &p.ScheduledAt, &p.CreatedAt, &p.ClaimedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &p)
@@ -325,9 +329,9 @@ SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at
 func (s *Store) GetPendingAwayReply(ctx context.Context, id int64) (*PendingAwayReply, error) {
 	var p PendingAwayReply
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at
+SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at, claimed_at
   FROM pending_away_replies WHERE id = ?`, id).
-		Scan(&p.ID, &p.TenantID, &p.ConnectionID, &p.DeviceID, &p.JID, &p.ScheduledAt, &p.CreatedAt)
+		Scan(&p.ID, &p.TenantID, &p.ConnectionID, &p.DeviceID, &p.JID, &p.ScheduledAt, &p.CreatedAt, &p.ClaimedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -335,6 +339,42 @@ SELECT id, tenant_id, connection_id, device_id, jid, scheduled_at, created_at
 		return nil, err
 	}
 	return &p, nil
+}
+
+// ClaimPendingAwayReplyForFire atomically claims one pending row
+// for firing (round 20): claimed_at flips 0 -> nowMs in a single
+// UPDATE, so exactly one fire wins and a claimed row is excluded
+// from ListPendingAwayReplies (never re-armed after a restart) and
+// refused by a second fire. False means another fire already
+// claimed it (or it is gone). This is what makes a later delete
+// failure safe: the row may survive, but it can never reschedule
+// or resend the reply.
+func (s *Store) ClaimPendingAwayReplyForFire(ctx context.Context, tenantID string, id, nowMs int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE pending_away_replies SET claimed_at = ?
+ WHERE tenant_id = ? AND id = ? AND claimed_at = 0`, nowMs, tenantID, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// DeleteClaimedPendingAwayReplies removes claimed rows (a fire
+// already ran for them; only a delete failure or a crash between
+// claim and delete leaves one). Boot cleanup so a surviving
+// claimed row never blocks a future schedule for that customer.
+// It never touches an unclaimed (still scheduled) row.
+func (s *Store) DeleteClaimedPendingAwayReplies(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM pending_away_replies WHERE claimed_at != 0`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // DeletePendingAwayReply deletes one pending row, tenant-scoped (a

@@ -65,7 +65,8 @@ var tenantScopeAllowlist = map[string]string{
 	// Background scope: cross-tenant job sweeps; each returned row
 	// carries its tenant_id and the caller acts per row.
 	"ListPendingAwayReplies": "background", "GetPendingAwayReply": "background",
-	"ListEnabledDailyResets": "background", "ListAllTenantMedia": "background",
+	"DeleteClaimedPendingAwayReplies": "background", // boot cleanup of already-fired rows
+	"ListEnabledDailyResets":          "background", "ListAllTenantMedia": "background",
 	"ListTenantDiskQuotas": "background", "MaxCachedSeq": "background",
 	"ListAllGatewayConnections": "background", "ListAllConnectionDevices": "background",
 	"FindCachedDevicesByGateway": "background", "ListAllScheduleOwnership": "background",
