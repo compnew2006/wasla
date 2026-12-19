@@ -414,6 +414,7 @@ ON CONFLICT(tenant_id, connection_id, device_id, jid) DO UPDATE SET
 // HasOutgoingMessageSince is Lite's hasAgentRepliedSince: true when an
 // outgoing (agent or system) message was cached after sinceMs.
 func (s *Store) HasOutgoingMessageSince(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, sinceMs int64) (bool, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	var found int
 	err := s.db.QueryRowContext(ctx, `
 SELECT 1 FROM cached_messages

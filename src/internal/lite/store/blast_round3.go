@@ -97,6 +97,39 @@ func allDigits(s string) bool {
 // pair), and — when the primary key itself is a LID — the linked
 // phone. This is the single key expansion preview, opt-out removal,
 // and the engine share.
+// blastLIDLink is one canonical phone<->LID link.
+type blastLIDLink struct{ phone, lid string }
+
+// blastLIDLinksTx returns the tenant's links with BOTH sides
+// canonicalized (round 13): stored rows in variant forms
+// ("+966…:3@s.whatsapp.net", "00966…", "<lid>:4@lid", "lid:<lid>")
+// — written before canonical storage or by any bypass — match
+// the canonical lookup keys exactly like canonical rows. Link
+// lookups never match the stored value literally again; the
+// table is per-tenant learned links, scanned whole.
+func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]blastLIDLink, error) {
+	rows, err := ex.QueryContext(ctx,
+		"SELECT phone, lid FROM blast_lid_links WHERE tenant_id = ?", tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []blastLIDLink
+	for rows.Next() {
+		var phone, lid string
+		if err := rows.Scan(&phone, &lid); err != nil {
+			return nil, err
+		}
+		phoneKey, phoneOK := CanonicalBlastIdentity(phone)
+		lidDigits, lidOK := canonicalLIDDigits(lid)
+		if !phoneOK || strings.HasPrefix(phoneKey, "lid:") || !lidOK {
+			continue // unparseable stored form names nobody provably
+		}
+		out = append(out, blastLIDLink{phone: phoneKey, lid: lidDigits})
+	}
+	return out, rows.Err()
+}
+
 func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid string) ([]string, error) {
 	seen := map[string]bool{}
 	var keys []string
@@ -123,27 +156,16 @@ func blastIdentityKeysTx(ctx context.Context, ex blastQuerier, tenantID, phone, 
 			phones = append(phones, k)
 		}
 	}
+	links, err := blastLIDLinksTx(ctx, ex, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	for _, ph := range phones {
-		rows, err := ex.QueryContext(ctx,
-			"SELECT lid FROM blast_lid_links WHERE tenant_id = ? AND phone = ?", tenantID, ph)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var lid string
-			if err := rows.Scan(&lid); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			if d, ok := canonicalLIDDigits(lid); ok {
-				add("lid:" + d)
+		for _, link := range links {
+			if link.phone == ph {
+				add("lid:" + link.lid)
 			}
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
 		// Cached addressing pairs: a chat/sender pair where one side
 		// is this phone JID and the other is a @lid names the same
 		// person.
@@ -220,26 +242,11 @@ WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
 			return nil, err
 		}
 		_ = crows.Close()
-		rows, err := ex.QueryContext(ctx,
-			"SELECT phone FROM blast_lid_links WHERE tenant_id = ? AND lid = ?", tenantID, lid)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var ph string
-			if err := rows.Scan(&ph); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			if k, ok := CanonicalBlastPhone(ph); ok {
-				add(k)
+		for _, link := range links {
+			if link.lid == lid {
+				add(link.phone)
 			}
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
 	}
 	return keys, nil
 }
@@ -257,34 +264,107 @@ func (s *Store) BlastIdentityKeys(ctx context.Context, tenantID, phone, jid stri
 // tombstone history. Zero when the recipient never stopped. The
 // comparison rule everywhere: the last STOP wins unless a consent
 // attestation is STRICTLY newer than this instant.
+// blastStopRow is one STOP record with its stored key and the
+// canonical identity key it names.
+type blastStopRow struct {
+	storedKey string
+	key       string
+	at        int64
+}
+
+// blastStopRowsTx scans the tenant's STOP records (opt-out row,
+// pending, tombstone) canonicalizing every stored key (round
+// 13): a legacy variant-form row binds exactly like a canonical
+// one; no suppression lookup matches the stored value literally.
+func blastStopRowsTx(ctx context.Context, ex blastQuerier, tenantID string) ([]blastStopRow, error) {
+	var out []blastStopRow
+	for _, q := range []string{
+		`SELECT phone, created_at FROM blast_opt_outs WHERE tenant_id = ?`,
+		`SELECT phone_key, CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
+		 FROM blast_opt_out_pending WHERE tenant_id = ?`,
+		`SELECT phone_key, stopped_at FROM blast_stop_history WHERE tenant_id = ?`,
+	} {
+		rows, err := ex.QueryContext(ctx, q, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var stored string
+			var at int64
+			if err := rows.Scan(&stored, &at); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if key, ok := CanonicalBlastIdentity(stored); ok {
+				out = append(out, blastStopRow{storedKey: stored, key: key, at: at})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+// blastOptInLatestTx returns the latest consent attestation
+// naming any phone key in keys, canonical-matching stored rows
+// (round 13).
+func blastOptInLatestTx(ctx context.Context, ex blastQuerier, tenantID string, keys []string) (int64, string, bool, error) {
+	keySet := map[string]bool{}
+	for _, k := range keys {
+		if !strings.HasPrefix(k, "lid:") {
+			keySet[k] = true
+		}
+	}
+	if len(keySet) == 0 {
+		return 0, "", false, nil
+	}
+	rows, err := ex.QueryContext(ctx,
+		"SELECT phone, opted_in_at, source FROM blast_opt_ins WHERE tenant_id = ?", tenantID)
+	if err != nil {
+		return 0, "", false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var latest int64
+	var source string
+	found := false
+	for rows.Next() {
+		var stored, src string
+		var at int64
+		if err := rows.Scan(&stored, &at, &src); err != nil {
+			return 0, "", false, err
+		}
+		if k, ok := CanonicalBlastIdentity(stored); ok && keySet[k] && (!found || at > latest) {
+			latest, source, found = at, src, true
+		}
+	}
+	return latest, source, found, rows.Err()
+}
+
 func blastLatestStopTx(ctx context.Context, ex blastQuerier, tenantID string, keys []string) (time.Time, error) {
 	if len(keys) == 0 {
 		return time.Time{}, nil
 	}
-	placeholders := make([]string, len(keys))
-	args := []any{tenantID}
-	for i, k := range keys {
-		placeholders[i] = "?"
-		args = append(args, k)
+	keySet := map[string]bool{}
+	for _, k := range keys {
+		keySet[k] = true
 	}
-	in := "(" + strings.Join(placeholders, ",") + ")"
-	var latest sql.NullInt64
-	err := ex.QueryRowContext(ctx, `
-SELECT MAX(t) FROM (
-  SELECT created_at AS t FROM blast_opt_outs WHERE tenant_id = ? AND phone IN `+in+`
-  UNION ALL
-  SELECT CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
-    FROM blast_opt_out_pending WHERE tenant_id = ? AND phone_key IN `+in+`
-  UNION ALL
-  SELECT stopped_at FROM blast_stop_history WHERE tenant_id = ? AND phone_key IN `+in+`
-)`, append(append(append([]any{}, args...), args...), args...)...).Scan(&latest)
+	rows, err := blastStopRowsTx(ctx, ex, tenantID)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if !latest.Valid {
+	var latest int64
+	for _, row := range rows {
+		if keySet[row.key] && row.at > latest {
+			latest = row.at
+		}
+	}
+	if latest == 0 {
 		return time.Time{}, nil
 	}
-	return fromUnix(latest.Int64), nil
+	return fromUnix(latest), nil
 }
 
 // BlastLatestStopTimes returns, per phone, the latest STOP instant
@@ -296,100 +376,59 @@ SELECT MAX(t) FROM (
 // original time at/before a newer attestation) never re-blocks.
 func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phones []string) (map[string]time.Time, error) {
 	out := map[string]time.Time{}
+	stopRows, err := blastStopRowsTx(ctx, s.db, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	latestByKey := map[string]int64{}
+	for _, row := range stopRows {
+		if row.at > latestByKey[row.key] {
+			latestByKey[row.key] = row.at
+		}
+	}
 	for start := 0; start < len(phones); start += 400 {
 		end := min(start+400, len(phones))
 		chunk := phones[start:end]
-		placeholders := make([]string, len(chunk))
-		args := []any{tenantID}
-		for i, ph := range chunk {
-			placeholders[i] = "?"
-			args = append(args, ph)
-		}
-		in := "(" + strings.Join(placeholders, ",") + ")"
-		// Direct keys: row + pending + tombstone.
-		rows, err := s.db.QueryContext(ctx, `
-SELECT k, MAX(t) FROM (
-  SELECT phone AS k, created_at AS t FROM blast_opt_outs
-    WHERE tenant_id = ? AND phone IN `+in+`
-  UNION ALL
-  SELECT phone_key, CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
-    FROM blast_opt_out_pending WHERE tenant_id = ? AND phone_key IN `+in+`
-  UNION ALL
-  SELECT phone_key, stopped_at FROM blast_stop_history
-    WHERE tenant_id = ? AND phone_key IN `+in+`
-) GROUP BY k`, append(append(append([]any{}, args...), args...), args...)...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var phone string
-			var stopped int64
-			if err := rows.Scan(&phone, &stopped); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			if at := fromUnix(stopped); at.After(out[phone]) {
-				out[phone] = at
-			}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		_ = rows.Close()
-		// Linked-LID keys for the same chunk.
-		lrows, err := s.db.QueryContext(ctx, `
-SELECT l.phone, MAX(t) FROM blast_lid_links l JOIN (
-  SELECT phone AS k, created_at AS t FROM blast_opt_outs WHERE tenant_id = ?
-  UNION ALL
-  SELECT phone_key, CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
-    FROM blast_opt_out_pending WHERE tenant_id = ?
-  UNION ALL
-  SELECT phone_key, stopped_at FROM blast_stop_history WHERE tenant_id = ?
-) s ON s.k = 'lid:' || l.lid
-WHERE l.tenant_id = ? AND l.phone IN `+in+` GROUP BY l.phone`,
-			append([]any{tenantID, tenantID, tenantID, tenantID}, args[1:]...)...)
-		if err != nil {
-			return nil, err
-		}
-		for lrows.Next() {
-			var phone string
-			var stopped int64
-			if err := lrows.Scan(&phone, &stopped); err != nil {
-				_ = lrows.Close()
-				return nil, err
-			}
-			if at := fromUnix(stopped); at.After(out[phone]) {
-				out[phone] = at
-			}
-		}
-		if err := lrows.Err(); err != nil {
-			_ = lrows.Close()
-			return nil, err
-		}
-		_ = lrows.Close()
-		// Cached addressing pairs (round 4 identity parity): a
-		// LID-keyed STOP whose LID is paired with this phone only
-		// in cached_messages (no blast_lid_links row yet) blocks
-		// preview/create exactly like it blocks the engine/away
-		// identity expansion.
-		jidArgs := []any{tenantID}
+		// Direct keys: row + pending + tombstone, canonical-matched.
 		for _, ph := range chunk {
-			jidArgs = append(jidArgs, ph+"@s.whatsapp.net")
+			if at, ok := latestByKey[ph]; ok {
+				if t := fromUnix(at); t.After(out[ph]) {
+					out[ph] = t
+				}
+			}
 		}
-		jidArgs = append(jidArgs, jidArgs[1:]...)
-		prows, err := s.db.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid')
-  AND (chat_jid IN `+in+` OR sender_jid IN `+in+`)`, jidArgs...)
-		if err != nil {
-			return nil, err
-		}
+		// Linked-LID keys for the same chunk (round 13: canonical
+		// link scan — a stored link in variant form binds exactly
+		// like a canonical one; no literal stored-value match).
 		type pair struct{ phone, lid string }
 		var pairs []pair
 		phoneSet := map[string]bool{}
 		for _, ph := range chunk {
 			phoneSet[ph] = true
+		}
+		links, err := blastLIDLinksTx(ctx, s.db, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		for _, link := range links {
+			if phoneSet[link.phone] {
+				pairs = append(pairs, pair{link.phone, "lid:" + link.lid})
+			}
+		}
+		// Cached addressing pairs (round 4 identity parity): a
+		// LID-keyed STOP whose LID is paired with this phone only
+		// in cached_messages (no blast_lid_links row yet) blocks
+		// preview/create exactly like it blocks the engine/away
+		// identity expansion. Round 13: scan distinct 1:1 pairs
+		// and canonical-filter — variant stored forms
+		// ("+966…:3@…", "<lid>:4@lid") pair identically.
+		prows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
+WHERE tenant_id = ?
+  AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid')
+  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')`, tenantID)
+		if err != nil {
+			return nil, err
 		}
 		for prows.Next() {
 			var chat, sender string
@@ -419,22 +458,9 @@ WHERE tenant_id = ? AND (chat_jid LIKE '%@lid' OR sender_jid LIKE '%@lid')
 		}
 		_ = prows.Close()
 		for _, pr := range pairs {
-			var latest sql.NullInt64
-			err := s.db.QueryRowContext(ctx, `
-SELECT MAX(t) FROM (
-  SELECT created_at AS t FROM blast_opt_outs WHERE tenant_id = ? AND phone = ?
-  UNION ALL
-  SELECT CASE WHEN stopped_at > 0 THEN stopped_at ELSE created_at END
-    FROM blast_opt_out_pending WHERE tenant_id = ? AND phone_key = ?
-  UNION ALL
-  SELECT stopped_at FROM blast_stop_history WHERE tenant_id = ? AND phone_key = ?
-)`, tenantID, pr.lid, tenantID, pr.lid, tenantID, pr.lid).Scan(&latest)
-			if err != nil {
-				return nil, err
-			}
-			if latest.Valid {
-				if at := fromUnix(latest.Int64); at.After(out[pr.phone]) {
-					out[pr.phone] = at
+			if at, ok := latestByKey[pr.lid]; ok {
+				if t := fromUnix(at); t.After(out[pr.phone]) {
+					out[pr.phone] = t
 				}
 			}
 		}
@@ -450,20 +476,30 @@ func (s *Store) LatestBlastOptInAt(ctx context.Context, tenantID, phone string) 
 	if !ok || strings.HasPrefix(key, "lid:") {
 		return time.Time{}, nil
 	}
-	var optedIn sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
-		"SELECT opted_in_at FROM blast_opt_ins WHERE tenant_id = ? AND phone = ?",
-		tenantID, key).Scan(&optedIn)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
-	}
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT phone, opted_in_at FROM blast_opt_ins WHERE tenant_id = ?", tenantID)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if !optedIn.Valid {
+	defer func() { _ = rows.Close() }()
+	var latest int64
+	for rows.Next() {
+		var stored string
+		var optedIn int64
+		if err := rows.Scan(&stored, &optedIn); err != nil {
+			return time.Time{}, err
+		}
+		if k, ok := CanonicalBlastIdentity(stored); ok && k == key && optedIn > latest {
+			latest = optedIn
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
+	}
+	if latest == 0 {
 		return time.Time{}, nil
 	}
-	return fromUnix(optedIn.Int64), nil
+	return fromUnix(latest), nil
 }
 
 // --- Server-side preview proof (round 3) ---

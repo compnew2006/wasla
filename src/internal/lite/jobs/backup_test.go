@@ -244,7 +244,7 @@ func TestPreMigrationHookRunsBeforeMigrations(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	require.NoError(t, observedErr)
 	require.Equal(t, 0, observedVersion, "hook must run before any migration is recorded")
-	require.Equal(t, 24, mustSchemaVersion(t, st))
+	require.Equal(t, 25, mustSchemaVersion(t, st))
 	names := backupFileNames(t, filepath.Join(dir, "backups"))
 	require.Len(t, names, 1, "exactly one pre-migration backup, got %v", names)
 	require.Contains(t, names[0], ".pre-migration-")
@@ -270,7 +270,7 @@ func TestPreMigrationHookRunsBeforeMigrations(t *testing.T) {
 	st2, err := store.OpenLiteDB(dbPath2)
 	require.NoError(t, err)
 	defer func() { _ = st2.Close() }()
-	require.Equal(t, 24, mustSchemaVersion(t, st2))
+	require.Equal(t, 25, mustSchemaVersion(t, st2))
 }
 
 func mustSchemaVersion(t *testing.T, st *store.Store) int {

@@ -1421,3 +1421,40 @@ unchanged; the retry terminalizes skipped_optout. Blast
 still LOCKED behind LITE_BLAST_FEATURE_GATE; needs-browser
 (preview/create UI walk) + needs-live-test (real
 send/STOP/LID) owed; no activation claim.
+
+Round 13 part 2 (2026-12-19, Instinct on #275 blocker 2):
+phone/LID canonicalization is unified on every write and
+lookup path, with a legacy-row backfill. Writes: the
+cached-message upsert funnel canonicalizes chat/sender, so
+batch, gateway-event claim+persist, and outgoing
+RecordSentMessage store one form (revoked stub, reaction
+change, read-state, chat-device-state/blocked/deleted-chat,
+opt-out add, campaign recipients/opt-ins likewise at their
+store funnels). Lookups canonical-match stored rows instead
+of matching the stored value literally: identity expansion
+and BlastPhoneForLID scan blast_lid_links canonicalized,
+blocked checks (preview list, IsChatBlocked, send blocker
+incl. linked-LID identity keys) canonical-match
+chat_device_states, unresolved-LID resolution canonical-
+matches links and cached pairs, latest-STOP/opt-in/opt-out
+reads and opt-out removal canonical-match suppression rows
+(removal deletes the stored variant keys too). Migration
+025 backfills legacy variant rows inside the migration
+transaction (Go apply step, pre-migration backup applies):
+blast_lid_links, blast_opt_outs/opt_ins/opt_out_pending/
+stop_history, cached_messages, chat_device_states,
+deleted_chats, message_reaction_changes, chat_sync_state,
+user_chat_read_states; collisions merge without weakening
+suppression (latest STOP/consent wins, blocked/pin OR,
+tombstone/clear/delete stamps MAX, cached duplicate fills
+blanks + revoked OR), unparseable values stay as stored,
+missing tables in partial legacy DBs are skipped, re-running
+is a no-op. Bare-digit LID rule preserved (canonicalLIDDigits:
+bare digits in a LID column are a LID, never a phone).
+Proven by outgoing+gateway canonical-write tests and seeded
+legacy variant rows binding identity/link/blocked/
+unresolved/opt-out before backfill and stored canonical
+after migration 025 (run twice). Blast still LOCKED behind
+LITE_BLAST_FEATURE_GATE; needs-browser (preview/create UI
+walk) + needs-live-test (real send/STOP/LID) owed; no
+activation claim.

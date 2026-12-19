@@ -94,6 +94,13 @@ func (s *Store) UpsertCachedMessages(ctx context.Context, tenantID string, msgs 
 }
 
 func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID string, msg CachedMessage, opts UpsertCachedOptions, now time.Time, reg *blastSuppressionWriteReg) (CachedMessage, error) {
+	// Round 13 (Instinct on #275): canonicalize at the funnel
+	// itself, so EVERY writer stores one form — batch upsert
+	// (round 12), gateway-event claim+persist, and outgoing
+	// RecordSentMessage alike. A spelling difference can never
+	// split one chat/identity into two rows.
+	msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
+	msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
 	existing, err := s.getCachedMessageTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return CachedMessage{}, err
@@ -375,6 +382,7 @@ func scanCachedMessage(row interface{ Scan(...any) error }) (*CachedMessage, err
 }
 
 func (s *Store) getCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID, connectionID, deviceID, chatJID, id string) (*CachedMessage, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	return scanCachedMessage(tx.QueryRowContext(ctx, `
 SELECT `+cachedMessageColumns+`
 FROM cached_messages
@@ -389,6 +397,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 // syncAndMergeChatMessages' cachedPage). Ids with no cached row are
 // absent from the map.
 func (s *Store) ListCachedMessagesByIDs(ctx context.Context, tenantID, connectionID, deviceID, chatJID string, ids []string) (map[string]CachedMessage, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	out := map[string]CachedMessage{}
 	if len(ids) == 0 {
 		return out, nil
@@ -430,6 +439,8 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ?
 // no-op. Returns true when a row was newly flagged or created;
 // an already-revoked row keeps its first revoked_at/by.
 func (s *Store) MarkCachedMessageRevoked(ctx context.Context, tenantID, connectionID, deviceID, chatJID, id, by string, at time.Time, placeholder bool) (bool, error) {
+	chatJID = CanonicalCachedJID(chatJID)
+	by = CanonicalCachedJID(by) // "me" and other non-identities pass through
 	// Round 10: the placeholder stub can create an addressing pair.
 	defer beginBlastSuppressionWriteForCached(CachedMessage{ChatJID: chatJID, SenderJID: by})()
 	if id == "" || chatJID == "" {
@@ -512,6 +523,7 @@ VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, '', '[]', '', '', '', 0, 1, ?, ?, 0, 
 // live page because GOWA deletes the row from its own store on
 // revoke, so retained content exists only here.
 func (s *Store) ListRevokedCachedMessages(ctx context.Context, tenantID, connectionID, deviceID, chatJID string) ([]CachedMessage, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT `+cachedMessageColumns+`
 FROM cached_messages
@@ -537,6 +549,7 @@ ORDER BY timestamp_ms DESC, seq DESC`, tenantID, connectionID, deviceID, chatJID
 // what MESSAGE_EDITED ingest stores. Returns false when the message
 // was never cached (no-op).
 func (s *Store) MarkCachedMessageEdited(ctx context.Context, tenantID, connectionID, deviceID, chatJID, id, content string, at time.Time) (bool, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	res, err := s.db.ExecContext(ctx, `
 UPDATE cached_messages
 SET content = ?, is_edited = 1, edited_at = ?, updated_at = ?
@@ -558,6 +571,9 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 // kept with an empty emoji so the removal itself is ordered). Returns
 // whether the row changed.
 func (s *Store) RecordReactionChange(ctx context.Context, tenantID, connectionID, deviceID, chatJID, messageID, actor, emoji, senderJID, senderDisplayName string, isFromMe bool, timestampMs int64) (bool, error) {
+	chatJID = CanonicalCachedJID(chatJID)
+	senderJID = CanonicalCachedJID(senderJID)
+	actor = CanonicalCachedJID(actor)
 	now := time.Now().UTC().UnixMilli()
 	res, err := s.db.ExecContext(ctx, `
 INSERT INTO message_reaction_changes
@@ -597,6 +613,8 @@ type StoredReactionChange struct {
 // GetReactionChange returns the persisted change for one actor, or
 // ErrNotFound when none is recorded (never recorded, or cleaned up).
 func (s *Store) GetReactionChange(ctx context.Context, tenantID, connectionID, deviceID, chatJID, messageID, actor string) (*StoredReactionChange, error) {
+	chatJID = CanonicalCachedJID(chatJID)
+	actor = CanonicalCachedJID(actor)
 	var c StoredReactionChange
 	var displayName sql.NullString
 	var isFromMe int64
@@ -627,6 +645,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 // and cannot clear the last reaction ("[]" is a no-op there).
 // Returns false when the message was never cached.
 func (s *Store) MergeCachedReactions(ctx context.Context, tenantID, connectionID, deviceID, chatJID, id string, merge func(snapshot string) (string, error)) (bool, error) {
+	chatJID = CanonicalCachedJID(chatJID)
 	found := false
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		existing, err := s.getCachedMessageTx(ctx, tx, tenantID, connectionID, deviceID, chatJID, id)
@@ -789,7 +808,7 @@ ON CONFLICT(connection_id, user_id, device_id, chat_jid) DO UPDATE SET
   last_read_at = excluded.last_read_at,
   manual_unread = 0,
   updated_at = excluded.updated_at`,
-			msg.ConnectionID, userID, msg.DeviceID, msg.ChatJID, seq, unix(time.Now().UTC()), unix(time.Now().UTC()), tenantID)
+			msg.ConnectionID, userID, msg.DeviceID, CanonicalCachedJID(msg.ChatJID), seq, unix(time.Now().UTC()), unix(time.Now().UTC()), tenantID)
 		return err
 	})
 	if err != nil {

@@ -401,6 +401,11 @@ const (
 // time (0/unparseable counts as late, Lite semantics). Returns the
 // stored row only on GatewayMessagePersisted.
 func (s *Store) ClaimAndPersistGatewayMessage(ctx context.Context, tenantID, fingerprint string, msg CachedMessage, opts UpsertCachedOptions, eventMs int64) (GatewayMessageOutcome, *CachedMessage, error) {
+	// Round 13: canonical addressing before the tombstone lookup
+	// and persist — the gateway-event path stores/looks up the
+	// same form the batch path does.
+	msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
+	msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
 	reg := &blastSuppressionWriteReg{} // round 10/11 identity-pair cache
 	defer reg.finish()
 	outcome := GatewayMessageDuplicate
