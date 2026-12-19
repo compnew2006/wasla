@@ -1805,7 +1805,9 @@ func (s *BlastService) RemoveOptOut(ctx context.Context, actor *store.SessionUse
 // {removed:true, still_suppressed:true} — never a misleading
 // bare success. A file-side unliftable STOP refuses before
 // any deletion with ErrBlastOptOutStillSuppressed
-// (Removed=false, StillSuppressed=true).
+// (Removed=false, StillSuppressed=true); round 18, a DB
+// pending/history STOP that still blocks under the current
+// link state with no active record to delete answers the same.
 func (s *BlastService) RemoveOptOutWithState(ctx context.Context, actor *store.SessionUser, rawPhone string) (*BlastOptOutRemoval, error) {
 	tenantID, err := s.assertBlastSuperAdmin(ctx, actor)
 	if err != nil {
@@ -1864,6 +1866,12 @@ func (s *BlastService) RemoveOptOutWithState(ctx context.Context, actor *store.S
 	if err != nil {
 		if errors.Is(err, store.ErrBlastActorNotSuperAdmin) {
 			return nil, ErrBlastForbidden
+		}
+		if errors.Is(err, ErrBlastOptOutStillSuppressed) {
+			// Round 18: no active record was deleted, but a
+			// pending/history STOP still blocks under the
+			// current link state — removed:false, explicit.
+			return &BlastOptOutRemoval{Removed: false, StillSuppressed: true}, err
 		}
 		return nil, err
 	}
