@@ -28,7 +28,7 @@ grant is any right over the proprietary UI in section 2.
 
 The web interface served at `/` is the Gowa-Lite frontend, built from
 [compnew2006/Gowa-Lite](https://github.com/compnew2006/Gowa-Lite) at
-commit `7873354b243183b2a1d77a5244c2f1cfe9780500` and vendored under `src/internal/lite/ui/dist/`
+commit `8a167cd83bc765ef120ae4e534ed50b5cae341c3` and vendored under `src/internal/lite/ui/dist/`
 (rebuilt by `scripts/rebuild-lite-ui.sh`, spec D5).
 
 It is under the **Proprietary License of Gowa Lite**
