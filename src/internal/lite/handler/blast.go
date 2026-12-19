@@ -413,10 +413,34 @@ func RegisterBlastRoutes(r fiber.Router, svc *service.BlastService) {
 		if err != nil {
 			return writeError(c, err)
 		}
-		if err := svc.RemoveOptOut(ctx, service.SessionUserFromLocals(c), decodedParam(c, "phone")); err != nil {
+		// Round 16 mixed state: deleting the liftable record
+		// while a STOP on an unproven identity link still
+		// blocks must never answer bare success. The body
+		// always states the outcome explicitly:
+		// {removed, still_suppressed, warning?}; still
+		// suppressed answers 409 BLAST_OPT_OUT_STILL_SUPPRESSED
+		// (additive fields — the pinned UI treats any 2xx as
+		// done and surfaces 409 codes; no dist change needed).
+		removal, err := svc.RemoveOptOutWithState(ctx, service.SessionUserFromLocals(c), decodedParam(c, "phone"))
+		if err != nil && removal == nil {
 			return writeError(c, err)
 		}
-		return c.SendStatus(fiber.StatusNoContent)
+		results := fiber.Map{
+			"removed":          removal.Removed,
+			"still_suppressed": removal.StillSuppressed,
+		}
+		if removal.StillSuppressed {
+			results["warning"] = "opt-out record removed, but the recipient is still suppressed by a STOP on an unproven identity link; sends remain blocked until the identity is proven and consent postdates that STOP"
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"code":    "BLAST_OPT_OUT_STILL_SUPPRESSED",
+				"message": "recipient is still suppressed by a STOP on an unproven identity link",
+				"results": results,
+			})
+		}
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "ok", "results": results})
 	})
 
 	blast.Get("/opt-ins", func(c fiber.Ctx) error {

@@ -757,6 +757,15 @@ func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
 		}
 		primary, _ := store.CanonicalBlastIdentity(entry.Key)
 		trustedPhone, _, trusted := entry.identityPair()
+		// Round 16: a pre-027 record asserting an unproven
+		// candidate pair is unliftable WHATEVER its primary key
+		// form — the old writer could key a LID-origin STOP by
+		// phone, and that phone form is not proven identity, so
+		// consent on it must not lift the STOP before re-proof.
+		if _, _, candidate := entry.candidatePair(); candidate && !trusted {
+			verdict.unliftable = true
+			continue
+		}
 		liftable := resolvedSet[primary]
 		if !liftable && trusted {
 			for _, k := range keys {
@@ -852,6 +861,27 @@ func blastFileUnresolvedLIDInEntries(ctx context.Context, st *store.Store,
 		// pre-027 record's unverified pair does not lift the
 		// pause; a proven DB link still can (checked below).
 		if _, _, paired := entry.identityPair(); paired {
+			continue
+		}
+		// Round 16: a pre-027 record with an unproven candidate
+		// pair pauses the device WHATEVER its key form — the
+		// old writer could key a LID-origin STOP by phone, and
+		// the phone form must not hide the unresolved LID from
+		// the device check before the file drains. A proven,
+		// unambiguous DB link for the same pair (re-proof)
+		// resolves it recipient-scoped, like the LID-key path.
+		if candPhone, candLID, candidate := entry.candidatePair(); candidate {
+			resolvedPhone, err := st.BlastPhoneForLID(ctx, tenantID, candLID)
+			if err != nil {
+				return false, err
+			}
+			if resolvedPhone == candPhone {
+				continue
+			}
+			if entry.DeviceID == "" ||
+				(entry.DeviceID == deviceID && entry.ConnectionID == connectionID) {
+				return true, nil
+			}
 			continue
 		}
 		key, ok := store.CanonicalBlastIdentity(entry.Key)
@@ -1157,17 +1187,49 @@ func replayBlastStopOutboxFileStatus(ctx context.Context, st *store.Store) (int,
 			}
 		}
 		stoppedAt := entry.stoppedAt()
-		if err := st.RecordBlastOptOutPendingAtWithKeys(ctx, entry.TenantID, entry.Key, entry.Keyword,
-			entry.Fingerprint, entry.DeviceID, entry.ConnectionID, stoppedAt, entry.entryKeys()); err != nil {
-			log.Printf("lite blast: STOP outbox replay record failed (kept for retry; merged read still blocks): %v", err)
-			remaining = append(remaining, line.text)
-			continue
+		// Round 16: restore preserves origin, scope and instant
+		// in BOTH forms for an unproven candidate pair (pre-027
+		// record, either key form): the DB gets a STOP row
+		// under the phone key AND under lid:<digits>, same
+		// device scope and original instant. The LID row keeps
+		// the unresolved-device pause and the unliftable
+		// classification alive after the file drains (consent
+		// on the phone form cannot lift it until re-proof);
+		// the phone row keeps the candidate scope even if the
+		// unproven link row is later pruned. A trusted pair
+		// keeps the single primary-key record — identity is
+		// proven, expansion binds both forms.
+		recordKeys := []string{entry.Key}
+		if candPhone, candLID, candidate := entry.candidatePair(); candidate {
+			if _, _, trusted := entry.identityPair(); !trusted {
+				recordKeys = []string{candPhone, "lid:" + candLID}
+			}
 		}
-		if _, err := st.FinalizeBlastOptOutPending(ctx, entry.TenantID, entry.Key); err != nil {
-			log.Printf("lite blast: STOP outbox replay finalize failed (pending row retained): %v", err)
-			// The pending row now blocks by stop time; keep the
-			// entry so a later replay re-asserts finalization.
-			remaining = append(remaining, line.text)
+		replayFailed := false
+		for _, recordKey := range recordKeys {
+			if err := st.RecordBlastOptOutPendingAtWithKeys(ctx, entry.TenantID, recordKey, entry.Keyword,
+				entry.Fingerprint, entry.DeviceID, entry.ConnectionID, stoppedAt, entry.entryKeys()); err != nil {
+				log.Printf("lite blast: STOP outbox replay record failed (kept for retry; merged read still blocks): %v", err)
+				remaining = append(remaining, line.text)
+				replayFailed = true
+				break
+			}
+			finalize := st.FinalizeBlastOptOutPending
+			if len(recordKeys) > 1 {
+				// Unproven candidate pair: consent on the phone
+				// form supersedes neither form before re-proof.
+				finalize = st.FinalizeBlastOptOutPendingWithoutSupersede
+			}
+			if _, err := finalize(ctx, entry.TenantID, recordKey); err != nil {
+				log.Printf("lite blast: STOP outbox replay finalize failed (pending row retained): %v", err)
+				// The pending row now blocks by stop time; keep the
+				// entry so a later replay re-asserts finalization.
+				remaining = append(remaining, line.text)
+				replayFailed = true
+				break
+			}
+		}
+		if replayFailed {
 			continue
 		}
 		applied++

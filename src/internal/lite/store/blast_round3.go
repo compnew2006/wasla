@@ -328,12 +328,19 @@ func (e *blastIdentityExpander) expandResolved(keys []string) []string {
 }
 
 // resolvedLIDPhone returns the LID's phone only when identity
-// is proven and unambiguous: exactly one candidate phone and
-// that pair is proven (evidenced link or proven cached pair).
-// Unproven legacy candidates and ambiguity stay unresolved.
+// is proven and unambiguous in BOTH directions (round 16, one
+// resolution rule on every path): exactly one candidate phone
+// for the LID, exactly one candidate LID for that phone, and
+// that pair proven (evidenced link or proven cached pair) —
+// the same test expandResolved applies, so device-pause lift,
+// BlastPhoneForLID, consent/STOP-lift and read-state merging
+// can never disagree on an ambiguous link (a LID with two
+// phones, or a phone with two LIDs). Unproven legacy
+// candidates and ambiguity stay unresolved, fail-closed.
 func (e *blastIdentityExpander) resolvedLIDPhone(lid string) (string, bool) {
 	phones := e.byLID[lid]
-	if len(phones) == 1 && e.proven[[2]string{phones[0], lid}] {
+	if len(phones) == 1 && len(e.byPhone[phones[0]]) == 1 &&
+		e.proven[[2]string{phones[0], lid}] {
 		return phones[0], true
 	}
 	return "", false

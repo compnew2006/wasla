@@ -304,6 +304,22 @@ var ErrBlastForbidden = errors.New("lite blast: blast is restricted to the platf
 // ErrBlastOptOutRemovalRefused aliases the store guard (409).
 var ErrBlastOptOutRemovalRefused = store.ErrBlastOptOutRemovalRefused
 
+// ErrBlastOptOutStillSuppressed aliases the store mixed-state
+// marker (round 16): the liftable record was removed (or, on
+// the file side, could not be) while a STOP on an unproven
+// identity link still blocks the recipient.
+var ErrBlastOptOutStillSuppressed = store.ErrBlastOptOutStillSuppressed
+
+// BlastOptOutRemoval is RemoveOptOutWithState's outcome:
+// Removed reports the liftable record(s) were deleted;
+// StillSuppressed reports another STOP on an unproven /
+// ambiguous identity link still blocks the recipient, so the
+// API answer must never read as plain success.
+type BlastOptOutRemoval struct {
+	Removed         bool
+	StillSuppressed bool
+}
+
 // assertBlastSuperAdmin is the service-layer defense in depth, run
 // on EVERY Blast operation. The target tenant travels in ctx — set
 // by the admin handler from the request's explicit tenant_id, never
@@ -1777,13 +1793,27 @@ func (s *BlastService) AddOptOut(ctx context.Context, actor *store.SessionUser, 
 // unblocking by phone lifts a LID-keyed STOP once linked. The
 // removal is audited with both timestamps.
 func (s *BlastService) RemoveOptOut(ctx context.Context, actor *store.SessionUser, rawPhone string) error {
+	_, err := s.RemoveOptOutWithState(ctx, actor, rawPhone)
+	return err
+}
+
+// RemoveOptOutWithState is RemoveOptOut plus the explicit
+// post-removal state (round 16 mixed state): when a liftable
+// record is deleted while a STOP on an unproven identity link
+// still blocks, StillSuppressed is true and the handler
+// answers 409 BLAST_OPT_OUT_STILL_SUPPRESSED with
+// {removed:true, still_suppressed:true} — never a misleading
+// bare success. A file-side unliftable STOP refuses before
+// any deletion with ErrBlastOptOutStillSuppressed
+// (Removed=false, StillSuppressed=true).
+func (s *BlastService) RemoveOptOutWithState(ctx context.Context, actor *store.SessionUser, rawPhone string) (*BlastOptOutRemoval, error) {
 	tenantID, err := s.assertBlastSuperAdmin(ctx, actor)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	key, ok := store.CanonicalBlastIdentity(rawPhone)
 	if !ok {
-		return store.ErrNotFound
+		return nil, store.ErrNotFound
 	}
 	// Round 6 zero-write ordering: removal performs NO STOP
 	// maintenance before its atomic delete — the file side is
@@ -1802,40 +1832,42 @@ func (s *BlastService) RemoveOptOut(ctx context.Context, actor *store.SessionUse
 	// recheck or by the second file read.
 	verdict, err := blastFileStopVerdictForRecipient(ctx, s.st, tenantID, key, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if verdict.unliftable {
 		// File STOP reachable only via an unproven link (or a
 		// pre-027 record's unverified pair): consent on a
-		// candidate form never lifts it (round 15).
-		return ErrBlastOptOutRemovalRefused
+		// candidate form never lifts it (round 15), and the
+		// recipient is explicitly still suppressed (round 16).
+		return &BlastOptOutRemoval{StillSuppressed: true}, ErrBlastOptOutStillSuppressed
 	}
 	if !verdict.liftableAt.IsZero() {
 		liftable := false
 		for _, k := range verdict.consentPhones {
 			optedInAt, err := s.st.LatestBlastOptInAt(ctx, tenantID, k)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if optedInAt.After(verdict.liftableAt) {
 				liftable = true
 			}
 		}
 		if !liftable {
-			return ErrBlastOptOutRemovalRefused
+			return nil, ErrBlastOptOutRemovalRefused
 		}
 	}
 	if err := checkBlastStopOutboxDrained(s.st); err != nil {
-		return err
+		return nil, err
 	}
 	defer beginBlastStopWrite()()
-	if err := s.st.DeleteBlastOptOut(ctx, tenantID, key, actor.User.ID); err != nil {
+	stillSuppressed, err := s.st.DeleteBlastOptOutWithState(ctx, tenantID, key, actor.User.ID)
+	if err != nil {
 		if errors.Is(err, store.ErrBlastActorNotSuperAdmin) {
-			return ErrBlastForbidden
+			return nil, ErrBlastForbidden
 		}
-		return err
+		return nil, err
 	}
-	return nil
+	return &BlastOptOutRemoval{Removed: true, StillSuppressed: stillSuppressed}, nil
 }
 
 // ListOptOuts / ListOptIns are the audit read surfaces
@@ -1942,10 +1974,14 @@ func blastStopFromMessage(ctx context.Context, st *store.Store, tenantID string,
 		return nil, false
 	}
 	chatJID := msg.ChatJID
+	// Round 16: ONE identity-form rule — the STOP parser accepts
+	// exactly the forms the cache pair-evidence verdict accepts
+	// (store.CanonicalBlastIdentity on chat/sender/sender-alt:
+	// phone JID incl. AD suffix, bare/+ /00 phone, <lid>@lid
+	// incl. AD suffix, lid:<digits>), so an addressing form can
+	// never be evidence in the cache but invisible to the STOP
+	// parser, or vice versa.
 	phoneFromJID := func(jid string) (string, bool) {
-		if !strings.HasSuffix(jid, "@s.whatsapp.net") {
-			return "", false
-		}
 		return NormalizeBlastPhone(jid)
 	}
 	lidFromJID := func(jid string) string {
@@ -1987,15 +2023,12 @@ func blastStopFromMessage(ctx context.Context, st *store.Store, tenantID string,
 			intent.LID = lid
 		}
 	}
+	chatKey, chatOK := store.CanonicalBlastIdentity(chatJID)
 	switch {
-	case strings.HasSuffix(chatJID, "@s.whatsapp.net"):
-		phone, ok := phoneFromJID(chatJID)
-		if !ok {
-			return nil, false
-		}
-		intent.Phone, intent.Key = phone, phone
-	case strings.HasSuffix(chatJID, "@lid"):
-		intent.LID = lidFromJID(chatJID)
+	case chatOK && !strings.HasPrefix(chatKey, "lid:"):
+		intent.Phone, intent.Key = chatKey, chatKey
+	case chatOK: // LID chat, any accepted LID form
+		intent.LID = strings.TrimPrefix(chatKey, "lid:")
 		if !addressingConsistent {
 			// Conflicting addressing: key by the LID chat alone;
 			// no resolver/link adoption on unproven identity.

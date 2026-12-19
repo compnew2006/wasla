@@ -1656,3 +1656,59 @@ pair — no live browser available in this context; the
 isolated API/service alternative above was executed instead,
 browser walk NOT claimed) + needs-live-test (real
 send/STOP/LID) owed; no activation claim.
+
+Round 16 (Instinct on #283; partially accepted, merge CI
+5/5, Blast closed): (1) One identity-resolution rule
+everywhere — proven and unambiguous in BOTH directions:
+resolvedLIDPhone now requires exactly one candidate phone
+for the LID AND exactly one candidate LID for that phone
+(the expandResolved test), so device-pause lift,
+BlastPhoneForLID, consent/STOP-lift classification and
+read-state merging cannot disagree on an ambiguous link
+(LID with two phones or phone with two LIDs resolves for
+nobody, fail-closed; suppression still expands to every
+candidate). The STOP parser accepts exactly the identity
+forms the cache pair-evidence verdict accepts
+(CanonicalBlastIdentity on chat/sender/sender-alt: phone
+JID incl. AD suffix, bare/+/00 phone, <lid>@lid incl. AD
+suffix, lid:<digits>). An incomplete-evidence cache update
+leaving a stale sender-alt address in the merged row never
+classifies the row proven nor resolves identity. (2) Mixed
+STOP removal: DeleteBlastOptOutWithState /
+RemoveOptOutWithState report still_suppressed when a STOP
+on a full-only (unproven/ambiguous-link) key survives the
+deletion of the liftable record; DELETE
+/api/admin/blast/opt-outs/:phone answers 409
+BLAST_OPT_OUT_STILL_SUPPRESSED with {removed:true,
+still_suppressed:true, warning} in the body (additive
+fields, pinned-UI contract unchanged, no dist change), and
+a file-side unliftable STOP refuses the same way with
+removed:false. The remaining block is real in
+preview/create/send decision. (3) Pre-027 STOP file keyed
+by PHONE for a LID-origin STOP (old writer): the file
+verdict treats an untrusted candidate pair as unliftable
+whatever its primary key form, the file device check finds
+the unresolved LID before drain, and replay restores BOTH
+forms — phone row and lid:<digits> row, same device scope
+and original instant, consent superseding neither
+(FinalizeBlastOptOutPendingWithoutSupersede) — so the
+device pause and unliftable classification survive the
+drain, the phone form is never proven identity for consent
+comparison, and only a real re-proof resolves identity,
+lifts the pause, and lets newer consent lift. Acceptance
+evidence: blast_round16 tests in store (ambiguous both
+directions: no resolution, pause stands, unliftable,
+read-state not merged; stale-alt incomplete update not
+proven), service (ambiguous agreement preview/create/send
+decision with fake sender + device pause; mixed removal
+still_suppressed with block real in preview/create;
+phone-keyed pre-027 restore before/after drain + re-proof;
+STOP-parser/cache form agreement) and handler (mixed
+removal API 409 body + remaining row listed + preview with
+token/device pair still excludes). Blast remains LOCKED
+behind LITE_BLAST_FEATURE_GATE (default off);
+needs-browser (preview/create UI walk with token/device
+pair — no live browser available in this context; the
+isolated API/service alternative above was executed instead,
+browser walk NOT claimed) + needs-live-test (real
+send/STOP/LID) owed; no activation claim.
