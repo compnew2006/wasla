@@ -59,7 +59,7 @@ func TestMigration005CreatesSendTables(t *testing.T) {
 
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 25, version)
+	require.Equal(t, 26, version)
 
 	// The PR6 tables exist and accept a row each.
 	_, _, err = st.ClaimIdempotencyKey(ctx, "tnt_x", "key-1", store.IdempotencyMeta{

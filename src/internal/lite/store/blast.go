@@ -992,6 +992,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 // AddBlastOptOut records an opt-out (+audit +STOP tombstone) unless
+// Round 14: repeat STOPs union their device scope (see
+// unionStopScope) — a newer narrower STOP never narrows an older
+// wider one, and an older STOP arriving late still widens scope
+// without moving the stop instant backwards.
 // one already exists. Returns whether a new row was created. The
 // tombstone is appended even when the opt-out row already exists: a
 // fresh manual STOP is a fresh STOP for opt-in comparison.
@@ -1029,10 +1033,23 @@ INSERT INTO blast_opt_outs
   (tenant_id, phone, source, keyword, reason, created_at, device_id, connection_id)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(tenant_id, phone) DO UPDATE SET
-  source = excluded.source, keyword = excluded.keyword,
-  reason = excluded.reason, created_at = excluded.created_at,
-  device_id = excluded.device_id, connection_id = excluded.connection_id
-WHERE excluded.created_at >= blast_opt_outs.created_at`,
+  source = CASE WHEN excluded.created_at >= blast_opt_outs.created_at
+    THEN excluded.source ELSE blast_opt_outs.source END,
+  keyword = CASE WHEN excluded.created_at >= blast_opt_outs.created_at
+    THEN excluded.keyword ELSE blast_opt_outs.keyword END,
+  reason = CASE WHEN excluded.created_at >= blast_opt_outs.created_at
+    THEN excluded.reason ELSE blast_opt_outs.reason END,
+  created_at = MAX(blast_opt_outs.created_at, excluded.created_at),
+  device_id = CASE
+    WHEN blast_opt_outs.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_outs.device_id <> excluded.device_id
+      OR blast_opt_outs.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.device_id END,
+  connection_id = CASE
+    WHEN blast_opt_outs.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_outs.device_id <> excluded.device_id
+      OR blast_opt_outs.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.connection_id END`,
 			o.TenantID, o.Phone, o.Source, o.Keyword, o.Reason, unix(o.CreatedAt),
 			o.DeviceID, o.ConnectionID)
 		if err != nil {
@@ -1439,42 +1456,50 @@ func (s *Store) ReauthorizeBlastCampaignReturn(ctx context.Context, tenantID, ca
 // opt-out. A LID opt-out WITH a known link is recipient-scoped
 // instead (blastOptedOutTx) and does not pause the device.
 func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, connectionID, deviceID string) (bool, error) {
-	// Round 13: canonical identity matching throughout — stored
-	// links/pairs in variant forms resolve the LID exactly like
-	// canonical rows (the previous SQL matched 'lid:'||lid and
-	// '<lid>@lid' literally).
-	links, err := blastLIDLinksTx(ctx, ex, tenantID)
+	// Round 14: canonicalize BEFORE filtering — no literal
+	// 'lid:%' / '%@lid' pre-filter. A LID STOP stored as
+	// 'lid:<lid>', '<lid>@lid' or '<lid>:4@lid' is the same
+	// unresolved LID; scope (device/connection) is applied in
+	// Go after canonicalization. Resolution uses the evidenced
+	// identity expander (links + cached pairs, any spelling).
+	expander, err := loadBlastIdentityExpander(ctx, ex, tenantID)
 	if err != nil {
 		return false, err
 	}
-	linked := map[string]bool{}
-	for _, link := range links {
-		linked[link.lid] = true
-	}
-	var lidKeys []string
 	for _, q := range []string{
-		`SELECT phone FROM blast_opt_outs
-		 WHERE tenant_id = ? AND phone LIKE 'lid:%'
-		   AND (device_id = '' OR (device_id = ? AND connection_id = ?))`,
-		`SELECT phone_key FROM blast_opt_out_pending
-		 WHERE tenant_id = ? AND phone_key LIKE 'lid:%'
-		   AND (device_id = '' OR (device_id = ? AND connection_id = ?))`,
+		`SELECT phone, device_id, connection_id FROM blast_opt_outs
+		 WHERE tenant_id = ?`,
+		`SELECT phone_key, device_id, connection_id FROM blast_opt_out_pending
+		 WHERE tenant_id = ?`,
 	} {
-		rows, err := ex.QueryContext(ctx, q, tenantID, deviceID, connectionID)
+		rows, err := ex.QueryContext(ctx, q, tenantID)
 		if err != nil {
 			return false, err
 		}
 		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
+			var stored, rowDevice, rowConnection string
+			if err := rows.Scan(&stored, &rowDevice, &rowConnection); err != nil {
 				_ = rows.Close()
 				return false, err
 			}
-			if d, ok := canonicalLIDDigits(key); ok {
-				lidKeys = append(lidKeys, d)
-			} else {
-				// Unparseable LID key: cannot prove a link —
-				// fail closed (unresolved).
+			if rowDevice != "" && (rowDevice != deviceID || rowConnection != connectionID) {
+				continue // scoped to another device pair
+			}
+			key, ok := CanonicalBlastIdentity(stored)
+			if !ok {
+				// A LID-shaped but unparseable key cannot prove
+				// a link — fail closed (unresolved).
+				lower := strings.ToLower(strings.TrimSpace(stored))
+				if strings.HasPrefix(lower, "lid:") || strings.HasSuffix(lower, "@lid") {
+					_ = rows.Close()
+					return true, nil
+				}
+				continue
+			}
+			if !strings.HasPrefix(key, "lid:") {
+				continue
+			}
+			if len(expander.byLID[strings.TrimPrefix(key, "lid:")]) == 0 {
 				_ = rows.Close()
 				return true, nil
 			}
@@ -1484,46 +1509,6 @@ func blastUnresolvedLIDOptOutTx(ctx context.Context, ex blastQuerier, tenantID, 
 			return false, err
 		}
 		_ = rows.Close()
-	}
-	for _, lid := range lidKeys {
-		if linked[lid] {
-			continue
-		}
-		// Cached addressing pair in any stored spelling.
-		rows, err := ex.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
-  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')
-LIMIT 200`, tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
-		if err != nil {
-			return false, err
-		}
-		paired := false
-		for rows.Next() {
-			var chat, sender string
-			if err := rows.Scan(&chat, &sender); err != nil {
-				_ = rows.Close()
-				return false, err
-			}
-			chatKey, _ := CanonicalBlastIdentity(chat)
-			senderKey, _ := CanonicalBlastIdentity(sender)
-			if chatKey != "lid:"+lid && senderKey != "lid:"+lid {
-				continue
-			}
-			for _, k := range []string{chatKey, senderKey} {
-				if k != "" && !strings.HasPrefix(k, "lid:") {
-					paired = true
-				}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return false, err
-		}
-		_ = rows.Close()
-		if !paired {
-			return true, nil
-		}
 	}
 	return false, nil
 }
@@ -2478,10 +2463,21 @@ INSERT INTO blast_opt_out_pending
   (tenant_id, phone_key, keyword, fingerprint, created_at, device_id, connection_id, stopped_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(tenant_id, phone_key) DO UPDATE SET
-  keyword = excluded.keyword, fingerprint = excluded.fingerprint,
-  device_id = excluded.device_id, connection_id = excluded.connection_id,
-  stopped_at = excluded.stopped_at
-WHERE excluded.stopped_at > blast_opt_out_pending.stopped_at`,
+  keyword = CASE WHEN excluded.stopped_at > blast_opt_out_pending.stopped_at
+    THEN excluded.keyword ELSE blast_opt_out_pending.keyword END,
+  fingerprint = CASE WHEN excluded.stopped_at > blast_opt_out_pending.stopped_at
+    THEN excluded.fingerprint ELSE blast_opt_out_pending.fingerprint END,
+  device_id = CASE
+    WHEN blast_opt_out_pending.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_out_pending.device_id <> excluded.device_id
+      OR blast_opt_out_pending.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.device_id END,
+  connection_id = CASE
+    WHEN blast_opt_out_pending.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_out_pending.device_id <> excluded.device_id
+      OR blast_opt_out_pending.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.connection_id END,
+  stopped_at = MAX(blast_opt_out_pending.stopped_at, excluded.stopped_at)`,
 			tenantID, phoneKey, keyword, fingerprint, unix(now), deviceID, connectionID, unix(stoppedAt)); err != nil {
 			return err
 		}
@@ -2572,23 +2568,41 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).
 				})
 			}
 		}
-		res, err := tx.ExecContext(ctx, `
+		// Round 14: scope unions even when a newer opt-out row
+		// already stands (its timing/fields win; this STOP's
+		// device scope must not be lost).
+		var existingCreated sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `
+SELECT created_at FROM blast_opt_outs WHERE tenant_id = ? AND phone = ?`,
+			tenantID, phoneKey).Scan(&existingCreated); err != nil &&
+			!errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO blast_opt_outs
   (tenant_id, phone, source, keyword, reason, created_at, device_id, connection_id)
 VALUES (?, ?, 'inbound_keyword', ?, '', ?, ?, ?)
 ON CONFLICT(tenant_id, phone) DO UPDATE SET
-  source = excluded.source, keyword = excluded.keyword,
-  created_at = excluded.created_at,
-  device_id = excluded.device_id, connection_id = excluded.connection_id
-WHERE excluded.created_at > blast_opt_outs.created_at`,
-			tenantID, phoneKey, keyword, stopped, deviceID, connectionID)
-		if err != nil {
+  source = CASE WHEN excluded.created_at > blast_opt_outs.created_at
+    THEN excluded.source ELSE blast_opt_outs.source END,
+  keyword = CASE WHEN excluded.created_at > blast_opt_outs.created_at
+    THEN excluded.keyword ELSE blast_opt_outs.keyword END,
+  created_at = MAX(blast_opt_outs.created_at, excluded.created_at),
+  device_id = CASE
+    WHEN blast_opt_outs.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_outs.device_id <> excluded.device_id
+      OR blast_opt_outs.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.device_id END,
+  connection_id = CASE
+    WHEN blast_opt_outs.device_id = '' OR excluded.device_id = ''
+      OR blast_opt_outs.device_id <> excluded.device_id
+      OR blast_opt_outs.connection_id <> excluded.connection_id
+    THEN '' ELSE excluded.connection_id END`,
+			tenantID, phoneKey, keyword, stopped, deviceID, connectionID); err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return err
-		} else if n == 0 {
-			return nil // a newer opt-out row already stands
+		if existingCreated.Valid && existingCreated.Int64 >= stopped {
+			return nil // a newer opt-out row already stands (scope unioned)
 		}
 		return insertBlastAuditTx(ctx, tx, BlastAuditEntry{
 			TenantID: tenantID, ActorUserID: 0, Action: "opt_out_added",
@@ -2665,50 +2679,16 @@ VALUES (?, ?, ?, ?)`, tenantID, phone, lid, unix(time.Now().UTC()))
 // BlastPhoneForLID resolves a LID to a known phone for the tenant,
 // or "" when no link is known locally.
 func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (string, error) {
-	// Round 12: canonicalize the queried LID and every stored
-	// form before matching — "<lid>:4@lid" and "lid:<lid>" name
-	// the same person as "<lid>".
 	lidDigits, ok := canonicalLIDDigits(lid)
 	if !ok {
 		return "", nil
 	}
-	lid = lidDigits
-	lidKey := "lid:" + lid
-	// Round 13: canonical link scan (variant stored forms bind).
-	links, err := blastLIDLinksTx(ctx, s.db, tenantID)
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
 	if err != nil {
 		return "", err
 	}
-	for _, link := range links {
-		if link.lid == lid {
-			return link.phone, nil
-		}
+	if phones := expander.byLID[lidDigits]; len(phones) > 0 {
+		return phones[0], nil
 	}
-	// Fall back to cached addressing pairs, any stored form.
-	rows, qerr := s.db.QueryContext(ctx, `
-SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
-  AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')
-LIMIT 200`, tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
-	if qerr != nil {
-		return "", qerr
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var chat, sender string
-		if err := rows.Scan(&chat, &sender); err != nil {
-			return "", err
-		}
-		chatKey, _ := CanonicalBlastIdentity(chat)
-		senderKey, _ := CanonicalBlastIdentity(sender)
-		if chatKey != lidKey && senderKey != lidKey {
-			continue
-		}
-		for _, k := range []string{chatKey, senderKey} {
-			if k != "" && !strings.HasPrefix(k, "lid:") {
-				return k, nil
-			}
-		}
-	}
-	return "", rows.Err()
+	return "", nil
 }
