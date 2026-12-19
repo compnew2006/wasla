@@ -159,7 +159,7 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 		// stored addressing pair is an identity-link change
 		// even when the incoming row carries no pair itself —
 		// register before the UPDATE, finish after commit.
-		if reg != nil && cachedPairKeys(existing.ChatJID, existing.SenderJID) != cachedPairKeys(merged.ChatJID, merged.SenderJID) {
+		if reg != nil && cachedPairKeys(existing.ChatJID, existing.SenderJID, existing.IsFromMe) != cachedPairKeys(merged.ChatJID, merged.SenderJID, merged.IsFromMe) {
 			reg.ensure()
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -182,7 +182,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 		return merged, nil
 	}
 
-	if reg != nil && cachedIdentityPair(msg.ChatJID, msg.SenderJID) {
+	if reg != nil && cachedIdentityPair(msg.ChatJID, msg.SenderJID, msg.IsFromMe) {
 		reg.ensure()
 	}
 	// New row: the next global seq.
@@ -694,7 +694,7 @@ func CachedChatKey(ref CachedChatRef) string {
 // a phone chat.
 func chatMatchKeys(expander *blastIdentityExpander, chatJID string) []string {
 	if key, ok := CanonicalBlastIdentity(chatJID); ok {
-		return expander.expand([]string{key})
+		return expander.expandResolved([]string{key})
 	}
 	return []string{"chat:" + CanonicalCachedJID(chatJID)}
 }

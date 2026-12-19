@@ -90,12 +90,17 @@ func CanonicalCachedJID(jid string) string {
 
 // cachedIdentityPair reports whether a cached_messages row's
 // (chat_jid, sender_jid) addressing can name a phone<->LID pair
-// — exactly the rows blastIdentityKeysTx / BlastPhoneForLID /
-// blastUnresolvedLIDOptOutTx read as identity evidence. Only
-// such rows can change identity expansion, so only they
-// register; ordinary phone-chat or LID-chat traffic does not
-// churn the snapshot generation.
-func cachedIdentityPair(chatJID, senderJID string) bool {
+// — exactly the rows the identity expander reads as evidence:
+// INCOMING rows only (round 14 follow-up: an outgoing row's
+// chat is the recipient and its sender is the device owner,
+// different parties, never link evidence). Only such rows can
+// change identity expansion, so only they register; ordinary
+// phone-chat or LID-chat traffic does not churn the snapshot
+// generation.
+func cachedIdentityPair(chatJID, senderJID string, isFromMe bool) bool {
+	if isFromMe {
+		return false
+	}
 	chatKey, chatOK := CanonicalBlastIdentity(chatJID)
 	senderKey, senderOK := CanonicalBlastIdentity(senderJID)
 	if !chatOK || !senderOK {
@@ -109,7 +114,7 @@ func cachedIdentityPair(chatJID, senderJID string) bool {
 // returned done func is always safe to call.
 func beginBlastSuppressionWriteForCached(msgs ...CachedMessage) func() {
 	for _, msg := range msgs {
-		if cachedIdentityPair(msg.ChatJID, msg.SenderJID) {
+		if cachedIdentityPair(msg.ChatJID, msg.SenderJID, msg.IsFromMe) {
 			return BeginBlastSuppressionWrite()
 		}
 	}
@@ -118,8 +123,8 @@ func beginBlastSuppressionWriteForCached(msgs ...CachedMessage) func() {
 
 // cachedPairKeys is the canonical phone<->LID pair a cached row
 // evidences, or "" when the row carries no pair.
-func cachedPairKeys(chatJID, senderJID string) string {
-	if !cachedIdentityPair(chatJID, senderJID) {
+func cachedPairKeys(chatJID, senderJID string, isFromMe bool) string {
+	if !cachedIdentityPair(chatJID, senderJID, isFromMe) {
 		return ""
 	}
 	chatKey, _ := CanonicalBlastIdentity(chatJID)

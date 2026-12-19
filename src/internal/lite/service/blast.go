@@ -1964,12 +1964,35 @@ func blastStopFromMessage(ctx context.Context, st *store.Store, tenantID string,
 		return ""
 	}
 	intent := &blastStopIntent{Keyword: keyword, StoppedAt: blastMessageTime(msg)}
-	// Learn any pair the addressing carries.
+	// Learn any pair the addressing carries — evidence quality
+	// (round 14 follow-up, Instinct on #278): this is an INBOUND
+	// 1:1 message, so chat, sender and sender-alt (whatsmeow
+	// SenderAlt: the sender's alternate addressing) must all
+	// name the SAME remote party. The pair is evidence only
+	// when every form agrees: at most one distinct phone and
+	// one distinct LID across the three fields. Conflicting
+	// forms (different parties in chat vs sender/alt) prove
+	// nothing — no link is learned and the STOP keys by the
+	// chat form alone, unresolved/fail-closed. Outgoing
+	// messages never reach here (IsFromMe returns above), and
+	// outgoing cached rows are not pair evidence in the store
+	// expander either.
+	phones := map[string]bool{}
+	lids := map[string]bool{}
 	for _, jid := range []string{chatJID, msg.SenderJID, senderAltJID} {
-		if phone, ok := phoneFromJID(jid); ok && intent.Phone == "" {
+		if phone, ok := phoneFromJID(jid); ok {
+			phones[phone] = true
+		}
+		if lid := lidFromJID(jid); lid != "" {
+			lids[lid] = true
+		}
+	}
+	addressingConsistent := len(phones) <= 1 && len(lids) <= 1
+	if addressingConsistent {
+		for phone := range phones {
 			intent.Phone = phone
 		}
-		if lid := lidFromJID(jid); lid != "" && intent.LID == "" {
+		for lid := range lids {
 			intent.LID = lid
 		}
 	}
@@ -1982,6 +2005,13 @@ func blastStopFromMessage(ctx context.Context, st *store.Store, tenantID string,
 		intent.Phone, intent.Key = phone, phone
 	case strings.HasSuffix(chatJID, "@lid"):
 		intent.LID = lidFromJID(chatJID)
+		if !addressingConsistent {
+			// Conflicting addressing: key by the LID chat alone;
+			// no resolver/link adoption on unproven identity.
+			intent.Phone = ""
+			intent.Key = "lid:" + intent.LID
+			return intent, true
+		}
 		if intent.Phone == "" && resolveLID != nil {
 			if pnJID, err := resolveLID(ctx, chatJID); err == nil {
 				if phone, ok := phoneFromJID(pnJID); ok {

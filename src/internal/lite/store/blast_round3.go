@@ -137,6 +137,26 @@ func blastLIDLinksTx(ctx context.Context, ex blastQuerier, tenantID string) ([]b
 // "<lid>") or in any variant spelling expands exactly like a
 // canonical JID pair; only evidenced pairs expand, never a
 // guess).
+//
+// Evidence quality (round 14 follow-up, Instinct on #278): a
+// cached pair is evidence ONLY on an INCOMING 1:1 row, where
+// chat and sender address the same remote party in two forms
+// (whatsmeow SenderAlt addressing captured into sender_jid).
+// An OUTGOING row's chat is the recipient and its sender is
+// the device owner — different parties — so outgoing
+// chat+sender NEVER creates a link. blast_lid_links rows are
+// written only from evidenced pairs (inbound STOP addressing
+// with consistent forms, SenderAlt, whatsmeow LID-store
+// resolver, validated STOP-outbox identity set).
+//
+// Ambiguity: a LID with multiple candidate phones (or a phone
+// with multiple candidate LIDs) is UNRESOLVED. Suppression
+// expansion still includes every candidate (fail-closed: a
+// STOP/block on any form blocks every candidate form), but
+// identity resolution never picks the first candidate —
+// BlastPhoneForLID answers "" and the unresolved-LID pause
+// stays up. Non-suppression matching (read state / preview)
+// uses expandResolved, which only follows unambiguous pairs.
 type blastIdentityExpander struct {
 	byPhone map[string][]string // phone -> lid digits
 	byLID   map[string][]string // lid digits -> phones
@@ -163,9 +183,11 @@ func loadBlastIdentityExpander(ctx context.Context, ex blastQuerier, tenantID st
 	for _, link := range links {
 		add(link.phone, link.lid)
 	}
+	// Incoming rows only: outgoing chat (recipient) + sender
+	// (device owner) are different parties, never link evidence.
 	rows, err := ex.QueryContext(ctx, `
 SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
-WHERE tenant_id = ?`, tenantID)
+WHERE tenant_id = ? AND is_from_me = 0`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +218,7 @@ WHERE tenant_id = ?`, tenantID)
 
 // expand returns every identity key naming the same person as
 // the given canonical keys (the keys themselves plus evidenced
-// linked forms, one hop in each direction — the same expansion
+// linked forms, transitive closure — the same expansion
 // preview/create/send/away share).
 func (e *blastIdentityExpander) expand(keys []string) []string {
 	seen := map[string]bool{}
@@ -210,7 +232,11 @@ func (e *blastIdentityExpander) expand(keys []string) []string {
 	for _, k := range keys {
 		add(k)
 	}
-	for _, k := range keys {
+	// Transitive closure: under ambiguity a STOP/block recorded
+	// under one candidate phone must bind the co-candidate too
+	// (phone -> LID -> co-candidate phone), fail-closed.
+	for i := 0; i < len(out); i++ {
+		k := out[i]
 		if strings.HasPrefix(k, "lid:") {
 			for _, phone := range e.byLID[strings.TrimPrefix(k, "lid:")] {
 				add(phone)
@@ -218,6 +244,39 @@ func (e *blastIdentityExpander) expand(keys []string) []string {
 		} else {
 			for _, lid := range e.byPhone[k] {
 				add("lid:" + lid)
+			}
+		}
+	}
+	return out
+}
+
+// expandResolved is expand restricted to unambiguous pairs: a
+// phone<->LID link is followed only when the LID has exactly
+// one candidate phone AND that phone has exactly one candidate
+// LID. Used where merging two people's state would be wrong
+// (read state / last-message preview); suppression uses the
+// fail-closed expand instead.
+func (e *blastIdentityExpander) expandResolved(keys []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for _, k := range keys {
+		add(k)
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(k, "lid:") {
+			lid := strings.TrimPrefix(k, "lid:")
+			if phones := e.byLID[lid]; len(phones) == 1 && len(e.byPhone[phones[0]]) == 1 {
+				add(phones[0])
+			}
+		} else {
+			if lids := e.byPhone[k]; len(lids) == 1 && len(e.byLID[lids[0]]) == 1 {
+				add("lid:" + lids[0])
 			}
 		}
 	}
@@ -395,8 +454,12 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 			return nil, err
 		}
 		for _, ph := range chunk {
-			for _, lid := range expander.byPhone[ph] {
-				if at, ok := latestByKey["lid:"+lid]; ok {
+			// Every expanded key (linked LID and, under
+			// ambiguity, co-candidate phones): preview/create
+			// must see the same latest STOP the send decision's
+			// identity expansion sees.
+			for _, k := range expander.expand([]string{ph}) {
+				if at, ok := latestByKey[k]; ok {
 					if t := fromUnix(at); t.After(out[ph]) {
 						out[ph] = t
 					}
