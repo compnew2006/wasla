@@ -56,6 +56,8 @@ func TestBlastRound16MixedOptOutRemovalAPI(t *testing.T) {
 	require.Equal(t, true, results["still_suppressed"],
 		"body explicitly says the recipient is still suppressed")
 	require.NotEmpty(t, results["warning"], "explicit warning in the response body")
+	require.Contains(t, results["warning"], "record removed, but",
+		"round 17: mixed-removal warning matches removed:true")
 
 	// The unproven-link STOP row remains listed.
 	status, body, _ = doReq(t, app, "GET", admin+"/opt-outs"+qA, nil, superToken)

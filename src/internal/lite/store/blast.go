@@ -2878,6 +2878,42 @@ ON CONFLICT(tenant_id, phone, lid) DO NOTHING`,
 	return err
 }
 
+// BlastPairUnambiguousInDB reports whether a proven phone<->LID
+// pair asserted OUTSIDE the DB (a current-version evidenced STOP
+// file-outbox record, round 17) stays unambiguous against the
+// DB's current identity state: no OTHER candidate phone for the
+// LID and no OTHER candidate LID for the phone (unproven
+// candidates count — they make the DB-side resolution ambiguous
+// too). The pair itself need not be in the DB yet: the file
+// record is the proven evidence, and this checks only that no
+// competing link learned since the file was written contradicts
+// it, so file-side and DB-side resolution can never disagree.
+func (s *Store) BlastPairUnambiguousInDB(ctx context.Context, tenantID, phone, lid string) (bool, error) {
+	phoneKey, ok := CanonicalBlastIdentity(phone)
+	if !ok || strings.HasPrefix(phoneKey, "lid:") {
+		return false, nil
+	}
+	lidDigits, ok := canonicalLIDDigits(lid)
+	if !ok {
+		return false, nil
+	}
+	expander, err := loadBlastIdentityExpander(ctx, s.db, tenantID)
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range expander.byLID[lidDigits] {
+		if candidate != phoneKey {
+			return false, nil
+		}
+	}
+	for _, candidate := range expander.byPhone[phoneKey] {
+		if candidate != lidDigits {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // BlastPhoneForLID resolves a LID to a known phone for the tenant,
 // or "" when no link is known locally.
 func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (string, error) {
