@@ -1275,6 +1275,24 @@ func replayBlastStopOutboxFileStatus(ctx context.Context, st *store.Store) (int,
 		if candPhone, candLID, candidate := entry.candidatePair(); candidate {
 			if _, _, trusted := entry.identityPair(); !trusted {
 				recordKeys = []string{candPhone, "lid:" + candLID}
+			} else if unambiguous, uerr := st.BlastPairUnambiguousInDB(ctx, entry.TenantID, candPhone, candLID); uerr != nil {
+				// Round 17 follow-up: cannot prove the pair is
+				// unambiguous against current DB links — keep the
+				// entry for retry rather than restoring one form
+				// and losing the device pause after drain.
+				log.Printf("lite blast: STOP outbox replay ambiguity check failed (kept for retry): %v", uerr)
+				remaining = append(remaining, line.text)
+				continue
+			} else if !unambiguous {
+				// Trusted pair, but a competing link makes the
+				// identity ambiguous NOW: restore BOTH forms
+				// (phone + lid:, same scope/instant, consent
+				// supersedes neither) like an unproven candidate,
+				// so the DB device check finds the unresolved
+				// LID after the file drains — whichever form the
+				// record was keyed by. An unambiguous trusted
+				// pair keeps the single primary-key record.
+				recordKeys = []string{candPhone, "lid:" + candLID}
 			}
 		}
 		replayFailed := false

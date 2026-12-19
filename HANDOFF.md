@@ -1764,3 +1764,32 @@ off); needs-browser (preview/create UI walk with token/
 device pair — no live browser in this context, browser walk
 NOT claimed) + needs-live-test (real send/STOP/LID) owed;
 no activation claim.
+
+Round 17 follow-up (Instinct on #285/#286, 17:19 Cairo:
+#285 closed the removal-API item, both merges CI 5/5, #286
+accepted for its two tests only, Blast closed): phone-keyed
+STOP restore agreement. A STOP keyed by PHONE for an
+evidenced pair (normal ingest form) previously restored only
+the phone row, so after drain the DB device check (LID-keyed
+rows only) could lose the pause while ambiguity stood. Fix
+both sides: replay restores BOTH forms (phone + lid:, same
+scope/instant, consent supersedes neither) whenever the
+trusted pair is ambiguous against current DB links at replay
+(unambiguous trusted pair keeps the single primary-key
+record; ambiguity-check failure keeps the entry for retry),
+and the DB unresolved-LID check now also finds a phone-form
+STOP whose phone has candidate LIDs without proven
+unambiguous identity — so a competing link learned after the
+drain pauses the device too. No candidate LID, or a proven
+unambiguous pair, stays recipient-scoped. Proven by
+TestBlastRound17PhoneKeyedTrustedStopPauseSurvivesDrain
+(competing link before drain: file pause, both rows after
+drain, DB pause stands, newer consent does not lift,
+identity unresolved; competing link after drain: no pause
+while unambiguous, pause once ambiguity arrives). Full
+internal/lite suite green locally. Blast remains LOCKED
+behind LITE_BLAST_FEATURE_GATE (default off); needs-browser
+(preview/create UI walk — no live browser in this context,
+isolated API alternative executed, walk NOT claimed) +
+needs-live-test (real send/STOP/LID) owed; no activation
+claim.
