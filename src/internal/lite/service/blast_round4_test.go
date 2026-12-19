@@ -275,8 +275,12 @@ func TestBlastRound4StopInvalidTimestampDoesNotFlipLift(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok, "fresh invalid-timestamp STOP blocks (receipt time)")
 
-	// Documented newer consent + lift.
+	// Documented newer consent + lift (postdating the STOP's
+	// real receipt time; see blast_round3_test.go note).
 	env.now = env.now.Add(2 * time.Hour)
+	if realNow := time.Now().UTC().Add(2 * time.Hour); realNow.After(env.now) {
+		env.now = realNow
+	}
 	fresh := env.now.Add(-time.Hour).Format(time.RFC3339)
 	env.create(t, "lift-1", blastCSV(fmt.Sprintf("%s,signup-form,%s,Ali", phone, fresh),
 		blastRowFor("966500000002", "Sara")))
@@ -342,7 +346,6 @@ func TestBlastRound4LIDIdentityParityPreviewCreateSendAway(t *testing.T) {
 	require.Nil(t, pending, "away: LID chat with STOP is never scheduled")
 	require.Empty(t, awaySender.sends)
 }
-
 
 // Re-authorization on every return path: demoting the super-admin
 // after creation refuses replay return, get, list, resume — and a
