@@ -1728,3 +1728,25 @@ func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 	return tx.Commit()
 }
+
+// withTxVerify is withTx with a verify step between fn and
+// commit (round 12): verify runs while the transaction is still
+// open, so state outside the DB (the STOP file outbox) can veto
+// the commit and roll every disposition back.
+func (s *Store) withTxVerify(ctx context.Context, verify func() error, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}

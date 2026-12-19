@@ -1498,6 +1498,27 @@ type BlastSendDecisionParams struct {
 	// the decision transaction starts, it rolls back with
 	// ErrBlastSnapshotChanged and applies no disposition.
 	ExpectedSnapshotGeneration *uint64
+	// SnapshotVerify, when set, runs INSIDE the decision
+	// transaction immediately before commit (round 12): the
+	// caller re-reads the STOP file and returns
+	// ErrBlastSnapshotChanged if the file half moved since the
+	// decision inputs were read — a STOP landing during the
+	// transaction rolls the whole disposition back, skip/pause
+	// included. The store additionally re-checks the snapshot
+	// generation/in-flight state at the same point.
+	SnapshotVerify func() error
+}
+
+// blastDecideBeforeCommitHook is a test seam (white-box tests
+// land a STOP file change inside the decision transaction,
+// after the disposition was computed, before commit); nil in
+// production.
+var blastDecideBeforeCommitHook func()
+
+// SetBlastDecideBeforeCommitHookForTest installs the seam above;
+// tests must reset it to nil.
+func SetBlastDecideBeforeCommitHookForTest(hook func()) {
+	blastDecideBeforeCommitHook = hook
 }
 
 // DecideBlastSend is the single atomic gate between claim and the
@@ -1521,7 +1542,21 @@ func (s *Store) DecideBlastSend(ctx context.Context, p BlastSendDecisionParams) 
 	r := p.Recipient
 	now := p.Now
 	decision := &BlastSendDecision{}
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withTxVerify(ctx, func() error {
+		if blastDecideBeforeCommitHook != nil {
+			blastDecideBeforeCommitHook()
+		}
+		if p.ExpectedSnapshotGeneration != nil {
+			gen, inFlight := BlastSuppressionSnapshotState()
+			if gen != *p.ExpectedSnapshotGeneration || inFlight > 0 {
+				return ErrBlastSnapshotChanged
+			}
+		}
+		if p.SnapshotVerify != nil {
+			return p.SnapshotVerify()
+		}
+		return nil
+	}, func(tx *sql.Tx) error {
 		// Round 11 snapshot binding: the file-STOP half of this
 		// decision was read under ExpectedSnapshotGeneration;
 		// if suppression/identity state moved since (including
@@ -2468,9 +2503,20 @@ ORDER BY created_at LIMIT ?`, limit)
 // LinkBlastLID records a learned phone<->LID pair for a tenant.
 func (s *Store) LinkBlastLID(ctx context.Context, tenantID, phone, lid string) error {
 	defer BeginBlastSuppressionWrite()() // round 10: identity-link cache under the snapshot guard
-	if phone == "" || lid == "" {
+	// Round 12: store ONLY canonical forms — a link learned as
+	// "+966…:3@s.whatsapp.net" / "<lid>:4@lid" must match the
+	// canonical lookup keys every suppression query uses.
+	phoneKey, phoneOK := CanonicalBlastIdentity(phone)
+	if !phoneOK || strings.HasPrefix(phoneKey, "lid:") {
 		return nil
 	}
+	// The lid argument may be bare digits, "lid:<digits>", or
+	// "<lid>[:device]@lid" — all name the same LID.
+	lidDigits, lidOK := canonicalLIDDigits(lid)
+	if !lidOK {
+		return nil
+	}
+	phone, lid = phoneKey, lidDigits
 	_, err := s.db.ExecContext(ctx, `
 INSERT OR IGNORE INTO blast_lid_links (tenant_id, phone, lid, created_at)
 VALUES (?, ?, ?, ?)`, tenantID, phone, lid, unix(time.Now().UTC()))
@@ -2480,25 +2526,53 @@ VALUES (?, ?, ?, ?)`, tenantID, phone, lid, unix(time.Now().UTC()))
 // BlastPhoneForLID resolves a LID to a known phone for the tenant,
 // or "" when no link is known locally.
 func (s *Store) BlastPhoneForLID(ctx context.Context, tenantID, lid string) (string, error) {
+	// Round 12: canonicalize the queried LID and every stored
+	// form before matching — "<lid>:4@lid" and "lid:<lid>" name
+	// the same person as "<lid>".
+	lidDigits, ok := canonicalLIDDigits(lid)
+	if !ok {
+		return "", nil
+	}
+	lid = lidDigits
+	lidKey := "lid:" + lid
 	var phone string
 	err := s.db.QueryRowContext(ctx, `
 SELECT phone FROM blast_lid_links WHERE tenant_id = ? AND lid = ? LIMIT 1`,
 		tenantID, lid).Scan(&phone)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Fall back to cached addressing pairs.
-		err = s.db.QueryRowContext(ctx, `
-SELECT CASE WHEN chat_jid LIKE '%@s.whatsapp.net' THEN chat_jid ELSE sender_jid END
-FROM cached_messages
-WHERE tenant_id = ? AND (chat_jid = ? OR sender_jid = ?)
+		// Fall back to cached addressing pairs, any stored form.
+		rows, qerr := s.db.QueryContext(ctx, `
+SELECT DISTINCT chat_jid, sender_jid FROM cached_messages
+WHERE tenant_id = ? AND (chat_jid LIKE ? OR sender_jid LIKE ?)
   AND (chat_jid LIKE '%@s.whatsapp.net' OR sender_jid LIKE '%@s.whatsapp.net')
-LIMIT 1`, tenantID, lid+"@lid", lid+"@lid").Scan(&phone)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+LIMIT 200`, tenantID, "%"+lid+"%@lid", "%"+lid+"%@lid")
+		if qerr != nil {
+			return "", qerr
 		}
-		if err != nil {
-			return "", err
+		defer rows.Close()
+		for rows.Next() {
+			var chat, sender string
+			if err := rows.Scan(&chat, &sender); err != nil {
+				return "", err
+			}
+			chatKey, _ := CanonicalBlastIdentity(chat)
+			senderKey, _ := CanonicalBlastIdentity(sender)
+			if chatKey != lidKey && senderKey != lidKey {
+				continue
+			}
+			for _, k := range []string{chatKey, senderKey} {
+				if k != "" && !strings.HasPrefix(k, "lid:") {
+					return k, nil
+				}
+			}
 		}
-		return strings.TrimSuffix(phone, "@s.whatsapp.net"), nil
+		return "", rows.Err()
 	}
-	return phone, err
+	if err != nil {
+		return "", err
+	}
+	if k, ok := CanonicalBlastPhone(phone); ok {
+		return k, nil
+	}
+	return phone, nil
 }

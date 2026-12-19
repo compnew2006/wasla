@@ -1366,3 +1366,31 @@ unresolved-LID, recipient pending, zero sends, fake sender).
 Blast still LOCKED behind LITE_BLAST_FEATURE_GATE;
 needs-browser (preview/create UI walk) + needs-live-test
 (real send/STOP/LID) owed; no activation claim.
+
+Round 12 (2026-12-19, Instinct on #274; #274 merge CI 5/5 incl.
+Race, CI item closed; #273 cache-addressing blocker closed):
+(1) The initial-decision snapshot guard re-verifies inside the
+decision transaction immediately before commit: the engine
+fingerprints the STOP file entries before reading its decision
+inputs, DecideBlastSend re-checks generation/in-flight and the
+file fingerprint (file-only — the store pool is
+single-connection, a DB query inside the open transaction would
+deadlock) before commit, so a STOP landing DURING the
+transaction rolls back skip/pause/send-intent alike and the
+engine retries bounded. (2) Explicit refusal+retry proven by
+attempt counter on the round-11 engine test. (3) Unclaim on
+exhaustion retries (5 attempts); persistent failure is bounded
+by the claim lease + ReclaimStaleBlastSending durable backstop;
+no send ever follows a refused decision. (4) Address-form
+canonicalization: cached chat/sender JIDs and blast_lid_links
+are stored canonical (CanonicalCachedJID; "+966…:3@…" /
+"<lid>:4@lid" collapse to one row/identity), identity
+expansion and BlastPhoneForLID canonical-filter any stored
+spelling, and a pair removal written in variant form still
+registers under the snapshot guard. Proven by mid-transaction
+STOP-append engine test (stale send rolled back, retry
+skipped_optout, zero sends), canonical-form identity tests,
+and unclaim retry tests (fake sender only). Blast still LOCKED
+behind LITE_BLAST_FEATURE_GATE; needs-browser (preview/create
+UI walk) + needs-live-test (real send/STOP/LID) owed; no
+activation claim.

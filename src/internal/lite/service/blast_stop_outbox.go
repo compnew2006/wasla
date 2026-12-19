@@ -3,6 +3,8 @@ package service
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1140,4 +1142,25 @@ func (s *BlastService) replayBlastStopOutbox(ctx context.Context) (int, error) {
 	}
 	_, unresolved, err := replayBlastStopOutboxFileStatus(ctx, s.st)
 	return unresolved, err
+}
+
+// blastStopOutboxFingerprint hashes the current STOP file
+// entries (round 12). The engine binds its initial decision to
+// this fingerprint and re-verifies it inside the decision
+// transaction before commit — file-only, no DB access, so it is
+// safe while the single-connection store transaction is open.
+// Any append/drain/quarantine change moves the fingerprint and
+// forces a retry on fresh state.
+func blastStopOutboxFingerprint(st *store.Store) (string, error) {
+	entries, err := blastStopOutboxEntries(st)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, e := range entries {
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%t|%d\n",
+			e.TenantID, e.Key, e.Fingerprint, e.DeviceID, e.ConnectionID,
+			e.Phone, e.LID, e.LinkEvidence, e.StoppedAtUnix)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

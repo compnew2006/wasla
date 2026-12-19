@@ -69,6 +69,25 @@ func BlastSuppressionSnapshotState() (uint64, int64) {
 	return blastSuppressionSnapshot.generation, blastSuppressionSnapshot.inFlight
 }
 
+// CanonicalCachedJID maps a 1:1 addressing JID to its stored
+// canonical form (round 12): "+966…:3@s.whatsapp.net" and
+// "00966…@s.whatsapp.net" store as "966…@s.whatsapp.net",
+// "<lid>:4@lid" as "<lid>@lid". Group/newsletter/other JIDs and
+// unparseable values pass through unchanged. Storage, lookup,
+// and the snapshot guard all canonicalize, so a spelling
+// difference can never split one identity into two rows or
+// change a suppression match.
+func CanonicalCachedJID(jid string) string {
+	key, ok := CanonicalBlastIdentity(jid)
+	if !ok {
+		return jid
+	}
+	if strings.HasPrefix(key, "lid:") {
+		return strings.TrimPrefix(key, "lid:") + "@lid"
+	}
+	return key + "@s.whatsapp.net"
+}
+
 // cachedIdentityPair reports whether a cached_messages row's
 // (chat_jid, sender_jid) addressing can name a phone<->LID pair
 // — exactly the rows blastIdentityKeysTx / BlastPhoneForLID /

@@ -261,17 +261,28 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 			if inFlight > 0 {
 				if attempt >= 50 {
 					log.Printf("lite blast: suppression snapshot unstable for campaign %s; decision refused (fail-closed)", campaign.ID)
-					_ = s.st.UnclaimBlastRecipient(ctx, recipient)
+					s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 					return
 				}
 				time.Sleep(2 * time.Millisecond)
 				continue
 			}
+			// Round 12: fingerprint the STOP file entries the
+			// decision inputs came from. The in-transaction
+			// verify re-reads ONLY the file (the store pool is
+			// single-connection; a DB query inside the open
+			// transaction would deadlock) and compares.
+			fileFingerprint, ferr := blastStopOutboxFingerprint(s.st)
+			if ferr != nil {
+				log.Printf("lite blast: STOP outbox fingerprint for campaign %s failed; send decision refused (fail-closed): %v", campaign.ID, ferr)
+				s.unclaimBlastRecipientGuaranteed(ctx, recipient)
+				return
+			}
 			fileStopAt, fileUnresolved, ferr := blastFileSuppressionState(ctx, s.st,
 				campaign.TenantID, recipient.Phone, recipient.JID, campaign.ConnectionID, campaign.DeviceID)
 			if ferr != nil {
 				log.Printf("lite blast: STOP outbox read for campaign %s failed; send decision refused (fail-closed): %v", campaign.ID, ferr)
-				_ = s.st.UnclaimBlastRecipient(ctx, recipient)
+				s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 				return
 			}
 			if s.initialDecisionHook != nil {
@@ -297,11 +308,26 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				FileStopAt:                 fileStopAt,
 				FileUnresolvedLID:          fileUnresolved,
 				ExpectedSnapshotGeneration: &gen,
+				// Round 12: re-verify the STOP file INSIDE the
+				// decision transaction, immediately before
+				// commit — a STOP landing during the
+				// transaction rolls the disposition back
+				// (skip/pause included), never just the send.
+				SnapshotVerify: func() error {
+					fp, verr := blastStopOutboxFingerprint(s.st)
+					if verr != nil {
+						return verr
+					}
+					if fp != fileFingerprint {
+						return store.ErrBlastSnapshotChanged
+					}
+					return nil
+				},
 			})
 			if errors.Is(derr, store.ErrBlastSnapshotChanged) {
 				if attempt >= 50 {
 					log.Printf("lite blast: suppression snapshot unstable for campaign %s; decision refused (fail-closed)", campaign.ID)
-					_ = s.st.UnclaimBlastRecipient(ctx, recipient)
+					s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 					return
 				}
 				time.Sleep(time.Millisecond)
@@ -309,7 +335,7 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 			}
 			if derr != nil {
 				log.Printf("lite blast: send decision for campaign %s failed: %v", campaign.ID, derr)
-				_ = s.st.UnclaimBlastRecipient(ctx, recipient)
+				s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 				return
 			}
 			decision = d
@@ -468,7 +494,7 @@ func (s *BlastService) sendBlastRecipient(ctx context.Context, campaign *store.B
 	case err == nil && res.Status == "unknown" || errors.Is(err, ErrSendOutcomeUnknown):
 		finish("failed", "", "outcome_unknown: send outcome unconfirmed, not resent")
 	case errors.Is(err, ErrSendInProgress):
-		_ = s.st.UnclaimBlastRecipient(ctx, recipient)
+		s.unclaimBlastRecipientGuaranteed(ctx, recipient)
 	default:
 		finish("failed", "", err.Error())
 	}
@@ -548,4 +574,33 @@ func (s *SendService) Blast() *BlastService {
 		s.blastSvc.StartEngine()
 	})
 	return s.blastSvc
+}
+
+// unclaimBlastRecipientGuaranteed releases a claim with bounded
+// retries (round 12): a single failed unclaim must not strand
+// the recipient in 'sending'. If every attempt fails the claim
+// lease still bounds the strand — ReclaimStaleBlastSending
+// returns it to pending on a later tick — and the failure is
+// logged, never silent. No send ever follows a refused
+// decision, so the worst case is a delayed retry, never a
+// duplicate.
+var blastUnclaimAttemptHook func() error
+
+func (s *BlastService) unclaimBlastRecipientGuaranteed(ctx context.Context, recipient *store.BlastRecipient) {
+	for attempt := 0; attempt < 5; attempt++ {
+		var err error
+		if blastUnclaimAttemptHook != nil {
+			err = blastUnclaimAttemptHook()
+		} else {
+			err = s.st.UnclaimBlastRecipient(ctx, recipient)
+		}
+		if err == nil {
+			return
+		}
+		if attempt == 4 {
+			log.Printf("lite blast: unclaim recipient %s failed after retries (lease reclaim will release it): %v", recipient.ID, err)
+			return
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
 }
