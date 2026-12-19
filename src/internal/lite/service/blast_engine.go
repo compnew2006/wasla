@@ -308,13 +308,28 @@ func (s *BlastService) runBlastCampaign(ctx context.Context, campaign *store.Bla
 				FileStopAt:                 fileStopAt,
 				FileUnresolvedLID:          fileUnresolved,
 				ExpectedSnapshotGeneration: &gen,
+				// Round 13: the commit guard holds the STOP
+				// outbox mutex from before the decision
+				// transaction begins until after its Commit,
+				// so the final verify below is atomic with
+				// the commit — an append/rewrite arriving in
+				// the verify->commit window registers
+				// in-flight (verify refuses, rollback) or
+				// waits until after commit, never slips a
+				// stale disposition into durable state.
+				CommitGuard: func() (func(), error) {
+					blastStopOutboxMu.Lock()
+					return blastStopOutboxMu.Unlock, nil
+				},
 				// Round 12: re-verify the STOP file INSIDE the
 				// decision transaction, immediately before
 				// commit — a STOP landing during the
 				// transaction rolls the disposition back
 				// (skip/pause included), never just the send.
+				// Round 13: read under the commit guard above
+				// (locked variant, no re-acquire).
 				SnapshotVerify: func() error {
-					fp, verr := blastStopOutboxFingerprint(s.st)
+					fp, verr := blastStopOutboxFingerprintLocked(s.st)
 					if verr != nil {
 						return verr
 					}

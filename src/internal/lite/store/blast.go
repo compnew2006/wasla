@@ -1507,6 +1507,15 @@ type BlastSendDecisionParams struct {
 	// included. The store additionally re-checks the snapshot
 	// generation/in-flight state at the same point.
 	SnapshotVerify func() error
+	// CommitGuard, when set, is acquired BEFORE the decision
+	// transaction begins and held across the disposition, the
+	// SnapshotVerify re-check AND the SQLite Commit itself
+	// (round 13): the engine passes the STOP-outbox mutex, so
+	// the final check is atomic with the commit — a STOP file
+	// append/rewrite can neither slip between verify and
+	// commit nor be observed torn; it registers in-flight
+	// (verify refuses) or waits until after commit.
+	CommitGuard func() (release func(), err error)
 }
 
 // blastDecideBeforeCommitHook is a test seam (white-box tests
@@ -1542,7 +1551,7 @@ func (s *Store) DecideBlastSend(ctx context.Context, p BlastSendDecisionParams) 
 	r := p.Recipient
 	now := p.Now
 	decision := &BlastSendDecision{}
-	err := s.withTxVerify(ctx, func() error {
+	err := s.withTxVerify(ctx, p.CommitGuard, func() error {
 		if blastDecideBeforeCommitHook != nil {
 			blastDecideBeforeCommitHook()
 		}

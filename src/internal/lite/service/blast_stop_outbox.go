@@ -1156,11 +1156,31 @@ func blastStopOutboxFingerprint(st *store.Store) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return blastStopOutboxFingerprintOf(entries), nil
+}
+
+// blastStopOutboxFingerprintLocked is blastStopOutboxFingerprint
+// with blastStopOutboxMu already held (round 13): the engine's
+// in-transaction verify runs under the commit guard (the same
+// mutex, held across verify+commit), so it must not re-acquire.
+func blastStopOutboxFingerprintLocked(st *store.Store) (string, error) {
+	path := blastStopOutboxPath(st)
+	if path == "" {
+		return blastStopOutboxFingerprintOf(nil), nil
+	}
+	entries, err := blastStopOutboxEntriesLocked(path)
+	if err != nil {
+		return "", err
+	}
+	return blastStopOutboxFingerprintOf(entries), nil
+}
+
+func blastStopOutboxFingerprintOf(entries []blastStopOutboxEntry) string {
 	h := sha256.New()
 	for _, e := range entries {
 		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%t|%d\n",
 			e.TenantID, e.Key, e.Fingerprint, e.DeviceID, e.ConnectionID,
 			e.Phone, e.LID, e.LinkEvidence, e.StoppedAtUnix)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }
