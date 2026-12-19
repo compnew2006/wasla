@@ -1878,3 +1878,53 @@ behind LITE_BLAST_FEATURE_GATE (default off); needs-browser
 browser in this context, isolated API/handler alternative
 executed, walk NOT claimed) + needs-live-test (real
 send/STOP/LID/away reply) owed; no activation claim.
+
+Round 20 (Instinct on #290, 19:06 Cairo 2026-12-19: away
+schedule/fire/cancel on the same device/connection pair and
+CI 5/5 accepted, Blast watcher accepted in the fake test only,
+Blast closed): away pair binding end-to-end + pending-delete
+fail-closed. Blocker: the production away sender
+(SendServiceAwayReplySender) still used the general
+SendSystemText resolution, so if the stored embedded device
+disappeared it could route via a different device/connection
+pair than the one the device-pause watcher checked — the
+owner decision (device pause covers ALL away replies) was not
+closed end-to-end. Fix: SendAwayReplyText resolves ONLY the
+pending row's stored (connection_id, device_id) pair
+(ResolveDeviceExactPair, the Blast execution binding) and
+refuses when that pair is unavailable; the existing-chat
+condition is unchanged (allowNewChat stays Blast-only, R15
+kept for away). Second: pending-row delete errors were
+swallowed, so no-reschedule after a storage failure was not
+guaranteed. Fix: migration 028 adds
+pending_away_replies.claimed_at; FirePendingAwayReply claims
+its row atomically before any decision/send (one fire wins,
+claim failure = fail-closed, zero sends), claimed rows are
+excluded from ListPendingAwayReplies/re-arm and refused by a
+second fire, RearmPendingAwayReplies cleans claimed rows at
+boot, and every delete failure returns AwayReplyFailed with
+the error (after a successful send too — never a clean "sent"
+over a storage failure); a surviving claimed row can never
+reschedule or resend. Also closed as tests: migration 026
+repair from history alone for a single narrowed pending row
+(025-stamped DB upgrade: pending dev-1/conn-1 + tenant-wide
+history -> widened to union, finalize tenant-wide, latest
+timing kept, both devices paused) and remote
+unmerged-connection restore (legacy pre-027 STOP on a remote
+pair, never merged into the embedded mapping: restores exact
+connection/device scope + instant in both forms, pauses that
+remote pair after drain, embedded device unpaused). Proven
+by blast_round20 tests: pair substitution refused (embedded
+device removed, remote gateway holding the same storage id:
+outcome failed, zero embedded sends, zero remote sends),
+existing-chat condition kept (new chat refused, zero sends),
+delete failure injected by trigger (error surfaces, exactly
+one send, row claimed, re-arm 0, re-fire gone, boot cleanup
+after storage recovery), claim failure injected (zero
+sends), remote restore as above, store single-pending
+upgrade as above. Fake gateways/senders and test data only.
+Blast remains LOCKED behind LITE_BLAST_FEATURE_GATE (default
+off); needs-browser (preview/create UI walk with token/device
+pair — no live browser in this context, isolated API/handler
+alternative executed, walk NOT claimed) + needs-live-test
+(real send/STOP/LID/away reply) owed; no activation claim.

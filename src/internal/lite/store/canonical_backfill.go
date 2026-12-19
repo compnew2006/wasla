@@ -853,3 +853,42 @@ func addLinkEvidenceProvenance(tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// addPendingAwayClaimedAt is migration 028's apply step: the
+// claimed_at column on pending_away_replies, guarded for partial
+// legacy databases missing the table (and idempotent if the
+// column already exists).
+func addPendingAwayClaimedAt(tx *sql.Tx) error {
+	if !tableExists(tx, "pending_away_replies") {
+		return nil
+	}
+	rows, err := tx.Query("PRAGMA table_info(pending_away_replies)")
+	if err != nil {
+		return err
+	}
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "claimed_at" {
+			exists = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if exists {
+		return nil
+	}
+	_, err = tx.Exec(
+		"ALTER TABLE pending_away_replies ADD COLUMN claimed_at INTEGER NOT NULL DEFAULT 0")
+	return err
+}

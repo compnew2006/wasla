@@ -1618,6 +1618,19 @@ SELECT 1;
 `,
 		apply: addLinkEvidenceProvenance,
 	},
+	{
+		version: 28,
+		name:    "028_pending_away_claimed_at",
+		sql: `
+-- Blast round 20 (Instinct on #290). Away-reply fire claims its
+-- pending row durably (claimed_at) before any send decision, so
+-- a delete failure after the fire can never reschedule/resend
+-- the reply on restart. The Go apply step adds the column
+-- guarded for partial legacy databases. Blast stays gate-locked.
+SELECT 1;
+`,
+		apply: addPendingAwayClaimedAt,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending

@@ -349,15 +349,18 @@ type AwayReplySender interface {
 // The send runs under the owning tenant (no session exists on the
 // fire path) with user id 0 — the system sender: Lite's server-side
 // send has no user either, and sent_message_idempotency.user_id
-// carries no foreign key. It must go through SendSystemText, like
-// the close-rating prompt (S4): the user-send path enforces the
-// inbox policy, which loads user 0 and fails not-found, so the
-// away reply never sent and the pending row was dropped.
+// carries no foreign key. It must not run the user-send inbox
+// policy, which loads user 0 and fails not-found (S4), and since
+// round 20 it goes through SendAwayReplyText: exact-pair
+// resolution bound to the pending row's stored
+// (connection_id, device_id), so the sender can never substitute
+// another pair for the one the device-pause watcher checked; the
+// R15 existing-chat verification is kept.
 type SendServiceAwayReplySender struct{ Send *SendService }
 
 // SendAwayReply implements AwayReplySender.
 func (a SendServiceAwayReplySender) SendAwayReply(ctx context.Context, tenantID, connectionID, deviceID, jid, text, idempotencyKey string) (string, error) {
-	res, err := a.Send.SendSystemText(WithTenant(ctx, tenantID, false), 0, deviceID, jid, connectionID, text, idempotencyKey)
+	res, err := a.Send.SendAwayReplyText(WithTenant(ctx, tenantID, false), deviceID, jid, connectionID, text, idempotencyKey)
 	if err != nil {
 		return "", err
 	}
@@ -711,9 +714,28 @@ func (s *BusinessHoursService) Stop() {
 }
 
 // cancelPending drops a pending row and reports it cancelled.
+// Round 20: a delete failure is NOT swallowed — it returns
+// AwayReplyFailed with the error. The row was already claimed
+// for this fire, so even if it survives it can never re-arm or
+// re-fire (fail-closed, no silent reschedule).
 func (s *BusinessHoursService) cancelPending(ctx context.Context, tenantID string, pendingID int64) (AwayReplyOutcome, error) {
-	_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
+	if _, err := s.st.DeletePendingAwayReply(ctx, tenantID, pendingID); err != nil {
+		log.Printf("[business-hours] delete pending reply %d failed (claimed, will not reschedule): %v", pendingID, err)
+		return AwayReplyFailed, err
+	}
 	return AwayReplyCancelled, nil
+}
+
+// finishPending deletes the claimed pending row after a terminal
+// outcome and reports that outcome; a delete failure downgrades
+// to AwayReplyFailed with the error visible (round 20). The
+// claim already prevents any reschedule/resend either way.
+func (s *BusinessHoursService) finishPending(ctx context.Context, tenantID string, pendingID int64, outcome AwayReplyOutcome) (AwayReplyOutcome, error) {
+	if _, err := s.st.DeletePendingAwayReply(ctx, tenantID, pendingID); err != nil {
+		log.Printf("[business-hours] delete pending reply %d failed (claimed, will not reschedule): %v", pendingID, err)
+		return AwayReplyFailed, err
+	}
+	return outcome, nil
 }
 
 // FirePendingAwayReply is Lite's firePendingAwayReply: re-check the
@@ -732,6 +754,19 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 		return AwayReplyFailed, err
 	}
 	tenantID, connID := pending.TenantID, pending.ConnectionID
+	// Round 20 (Instinct on #290): claim the row durably BEFORE
+	// any decision/send. Exactly one fire wins; a claimed row is
+	// never re-armed on restart and never re-fired, so a delete
+	// failure later in this fire cannot reschedule the reply.
+	// A claim failure fails closed: nothing sends.
+	claimed, err := s.st.ClaimPendingAwayReplyForFire(ctx, tenantID, pendingID, s.now().UnixMilli())
+	if err != nil {
+		log.Printf("[business-hours] claim pending reply %d failed, not sending: %v", pendingID, err)
+		return AwayReplyFailed, err
+	}
+	if !claimed {
+		return AwayReplyGone, nil
+	}
 	// F-9 full stop: a reply armed before expiry never fires after
 	// it — drop the pending row, send nothing.
 	if err := checkTenantNotExpired(ctx, s.st, tenantID); err != nil {
@@ -754,7 +789,9 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 	// reply from the device at fire time.
 	if suppressed, err := blastWatcherSuppressedConsistent(ctx, s.st, tenantID,
 		blastPhoneFromChatJID(pending.JID), pending.JID, connID, pending.DeviceID); err != nil {
-		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
+		if _, derr := s.st.DeletePendingAwayReply(ctx, tenantID, pendingID); derr != nil {
+			log.Printf("[business-hours] delete pending reply %d failed (claimed, will not reschedule): %v", pendingID, derr)
+		}
 		return AwayReplyFailed, err
 	} else if suppressed {
 		return s.cancelPending(ctx, tenantID, pendingID)
@@ -794,8 +831,7 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 	text := renderAwayMessage(settings.AwayMessages[variantIdx], label)
 	if s.sender == nil {
 		log.Printf("[business-hours] no sender wired, dropping pending reply %d", pendingID)
-		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
-		return AwayReplyFailed, nil
+		return s.finishPending(ctx, tenantID, pendingID, AwayReplyFailed)
 	}
 	// Mid-call watcher (round 19, owner decision 2026-12-19 18:46
 	// Cairo): poll the same combined suppression predicate during
@@ -819,13 +855,12 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 	cancelSend()
 	<-watcherDone
 	if err != nil {
-		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
 		if cancelledMidCall {
 			log.Printf("[business-hours] away reply %d cancelled mid-call (STOP/device pause), not retried", pendingID)
-			return AwayReplyCancelled, nil
+			return s.finishPending(ctx, tenantID, pendingID, AwayReplyCancelled)
 		}
 		log.Printf("[business-hours] send failed, dropping pending reply %d: %v", pendingID, err)
-		return AwayReplyFailed, nil
+		return s.finishPending(ctx, tenantID, pendingID, AwayReplyFailed)
 	}
 	if strings.TrimSpace(messageID) == "" {
 		messageID = "away-reply-" + strconv.FormatInt(pending.ID, 10)
@@ -834,10 +869,18 @@ func (s *BusinessHoursService) FirePendingAwayReply(ctx context.Context, pending
 	// updates live only after the row is durable.
 	if err := s.st.UpdateAwayReplyLog(ctx, tenantID, connID, pending.DeviceID, pending.JID, nowMs, variantIdx); err != nil {
 		log.Printf("[business-hours] persist after send failed: %v", err)
-		_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
+		if _, derr := s.st.DeletePendingAwayReply(ctx, tenantID, pendingID); derr != nil {
+			log.Printf("[business-hours] delete pending reply %d failed (claimed, will not reschedule): %v", pendingID, derr)
+			return AwayReplyFailed, derr
+		}
 		return AwayReplyFailed, nil
 	}
-	_, _ = s.st.DeletePendingAwayReply(ctx, tenantID, pendingID)
+	if _, err := s.st.DeletePendingAwayReply(ctx, tenantID, pendingID); err != nil {
+		// The reply WAS sent; report the storage failure honestly
+		// instead of a clean sent. The claimed row cannot resend.
+		log.Printf("[business-hours] delete pending reply %d after send failed (claimed, will not resend): %v", pendingID, err)
+		return AwayReplyFailed, err
+	}
 	if s.hub != nil {
 		s.hub.Broadcast(tenantID, ws.WsEvent{
 			Code: "MESSAGE", Message: "",
@@ -896,6 +939,11 @@ func (s *BusinessHoursService) watchAwayReply(sendCtx context.Context, cancel co
 // overdue rows fire immediately, future rows keep their remaining
 // delay. Returns the armed count (Lite rearmPendingAwayReplies).
 func (s *BusinessHoursService) RearmPendingAwayReplies(ctx context.Context) (int, error) {
+	// Round 20: claimed rows already fired (only a delete failure
+	// or crash leaves one) — clean them up, never re-arm them.
+	if _, err := s.st.DeleteClaimedPendingAwayReplies(ctx); err != nil {
+		log.Printf("[business-hours] claimed pending cleanup failed (rows stay claimed, never re-armed): %v", err)
+	}
 	pending, err := s.st.ListPendingAwayReplies(ctx)
 	if err != nil {
 		return 0, err

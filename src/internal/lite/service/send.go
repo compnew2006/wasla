@@ -325,14 +325,32 @@ func (s *SendService) SendSystemText(ctx context.Context, userID int64, deviceID
 // from-me caching with userID 0 (no inbox policy, no assignment,
 // no read-state, like every system send). User sends and the
 // other system sends (rating prompt, away reply) keep the R15
-// existing-chat check via SendText/SendSystemText; do not call
-// this from anywhere but the Blast engine.
+// existing-chat check; do not call this from anywhere but the
+// Blast engine.
 func (s *SendService) SendBlastText(ctx context.Context, deviceID, chatJID, connectionID, message, idempotencyKey string) (SendResult, error) {
 	res, err := s.sendText(ctx, 0, deviceID, chatJID, connectionID, message, "", idempotencyKey,
 		sendTextOptions{allowNewChat: true, exactPair: true})
 	if err == nil && res.Status == "unknown" {
 		// Same contract as SendSystemText: unconfirmed outcome is
 		// terminal, the engine must never resend it.
+		return res, ErrSendOutcomeUnknown
+	}
+	return res, err
+}
+
+// SendAwayReplyText sends one business-hours away reply bound to
+// the pending row's stored (connection_id, device_id) pair (round
+// 20, Instinct on #290): exact-pair resolution only, so an embedded
+// device that disappeared never falls back to a remote gateway (or
+// another connection) holding the same storage id — the pair the
+// device-pause watcher checked is the pair that sends, or nothing
+// sends. Unlike SendBlastText it keeps the R15 existing-chat
+// verification (allowNewChat stays false): an away reply only ever
+// answers an existing conversation.
+func (s *SendService) SendAwayReplyText(ctx context.Context, deviceID, chatJID, connectionID, message, idempotencyKey string) (SendResult, error) {
+	res, err := s.sendText(ctx, 0, deviceID, chatJID, connectionID, message, "", idempotencyKey,
+		sendTextOptions{exactPair: true})
+	if err == nil && res.Status == "unknown" {
 		return res, ErrSendOutcomeUnknown
 	}
 	return res, err
@@ -368,14 +386,14 @@ type sendTextOptions struct {
 	// Set exclusively by SendBlastText for the Blast engine after
 	// its gates; every other caller leaves it false.
 	allowNewChat bool
-	// exactPair (Blast only, round 4) resolves ONLY the campaign's
-	// stored (connection_id, device_id) pair via
-	// ResolveDeviceExactPair: an embedded campaign whose device
+	// exactPair (Blast round 4; away replies round 20) resolves
+	// ONLY the stored (connection_id, device_id) pair via
+	// ResolveDeviceExactPair: an embedded sender whose device
 	// disappeared must never fall back to a remote gateway holding
-	// the same storage id, and a remote campaign sends via its own
+	// the same storage id, and a remote sender sends via its own
 	// connection only. The general resolution (embedded-then-remote
 	// for an absent connection_id) is a UI convenience and is
-	// forbidden on the Blast execution path.
+	// forbidden on these execution paths.
 	exactPair bool
 }
 

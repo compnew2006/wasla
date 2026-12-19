@@ -17,7 +17,7 @@ func TestCannedResponsesMigration(t *testing.T) {
 	st := openTestDB(t)
 	version, err := st.SchemaVersion(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, 27, version)
+	require.Equal(t, 28, version)
 }
 
 func TestCannedResponseStoreCRUD(t *testing.T) {
