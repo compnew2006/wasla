@@ -1928,3 +1928,89 @@ off); needs-browser (preview/create UI walk with token/device
 pair — no live browser in this context, isolated API/handler
 alternative executed, walk NOT claimed) + needs-live-test
 (real send/STOP/LID/away reply) owed; no activation claim.
+
+
+## 54. Agent name with the message (2026-12-21, owner order «كالعادة بدون لمس gowa»)
+
+Backend wasla PR #292 (merge 171b0389, head CI 5/5, merge CI success),
+UI Gowa-Lite PR #57 (merge d3960e5), pin rebuild PR #293 (merge 2605c40a, CI 5/5). D30 clean:
+every backend file under `src/internal/lite/`; UI only in Gowa-Lite
+source + official pin rebuild. Blast gate untouched, still locked.
+
+- **Policy** (tenant-level only; per-account/device override deferred —
+  no existing per-device settings pattern made it small): setting
+  `agent_name_policy`, `GET/PUT /api/settings/agent-name`. GET needs
+  chats:read/settings:read/settings:write (composer preview + caller's
+  own display name); PUT is settings:write (tenant admin) only.
+  Default **internal**, format prefix, allow_skip=true. Corrupt/absent
+  policy falls back to the default.
+- **Three modes.** off: no label anywhere. internal: small
+  `agent_display_name` label on our bubble (messages overlay + WS live
+  frame, redacted with content), customer receives plain text, stored
+  and sent text never modified. customer: signature inside the sent
+  text — prefix `*أحمد:* …` or suffix `…\n— أحمد`.
+- **Identity always recorded** for manual sends (migration 029:
+  `agent_user_id`, `agent_display_name` snapshot, `agent_signature_applied`
+  on cached_messages), even when display is off, so enabling later works
+  on history. Display name = user `display_name`, fallback username,
+  sanitized (markup/newlines stripped, 60-rune cap); historical
+  snapshot — rename/deactivate never rewrites past messages; first
+  attribution wins; an echo-first cache row gets stamped by the send
+  path. Legacy/system/phone-sent messages have no invented name.
+- **Customer dedup** (deterministic, tested): sign the first manual
+  message after a customer reply, on agent change, or after 30 minutes
+  of team silence; consecutive same-agent messages unsigned. Per-chat
+  in-process lock spans decision→dispatch→cache. Idempotency replay
+  returns the stored result before re-deciding — never double-signs or
+  resends; a self-signed text is never signed again. One-message
+  `skip_agent_signature` (text/media/link) only when policy allow_skip,
+  hash-bound so replay identity includes the choice; skip requested
+  while forbidden is a validation error, nothing sent.
+- **Scope:** manual text, media caption (only when a caption exists —
+  never invented), link caption, canned replies (composer path).
+  Forward records who forwarded, never customer-signed. Poll records
+  the creator, never signed. Away reply, close-rating, Blast, system/
+  automation: no agent identity, never signed.
+- **Scheduled deviation (documented):** execution runs inside GOWA's
+  schedule worker with no Lite fire-time hook and D30 forbids touching
+  it, so the customer signature is applied at creation to the stored
+  text/caption (always signed in customer mode — standalone future
+  message, no dedup; reschedule never double-signs and keeps the
+  original creator's name). A later policy change does not rewrite
+  already-created schedules. Creator identity lives in
+  `schedule_ownership` (name snapshot now falls back to username);
+  the fired bubble's internal label is not guessed by fuzzy matching.
+- **Snippet:** customer signature stripped from the chat-list preview
+  via the recorded snapshot; internal mode never enters content.
+- **UI:** settings card in the inbox section (three modes explain
+  themselves on screen, AR/EN, RTL/LTR, light/dark; read-only without
+  settings:write; load-error keeps save disabled), composer preview
+  bar in customer mode (signed form + dedup rule stated — server is
+  the dedup authority, preview does not promise this exact message
+  signs) with one-message skip toggle (kept after `unknown` so a
+  repress replays the identical press), internal bubble label.
+  Screenshots 390/1280 AR/EN light/dark, no overflow
+  (~/workspace/wasla-agent-name-screenshots). Entry chunk
+  88.91 kB / 24.92 kB gzip (budget 120/40); Gowa-Lite npm test
+  1351/1351; smoke `/` + `/health` 200 with the new pin, no pairing.
+- **Limits / owed:** no live WhatsApp pairing or sending — signature
+  rendering, dedup against real echoes, and the internal label on a
+  real linked session are needs-live-test (owner-approved test number).
+  Unknown-outcome sends may lose attribution if no message id/cache
+  row was recorded before the echo ingests (existing cache behaviour).
+  Edit-message does not re-sign. Search: customer-mode name is inside
+  content (searchable); internal-mode name is not indexed. Policy
+  changes reach other agents' composer preview within the 30s query
+  staleTime (no WS policy event — same as inbox-policy today).
+  Instinct evaluated #292 on 2026-12-21 03:25 Cairo: backend accepted
+  in tested scope (CI 5/5, migration 028→029, isolation, permissions,
+  D30, Blast locked) with two blockers — (1) UI not yet pinned in the
+  tested build (closed by #293 pin d3960e5; settings card, bubble
+  label and composer preview/skip verified visible in the pinned UI,
+  screenshots 390/1280 AR/EN), (2) the automatic close-rating poll
+  recorded the closing agent's identity (fixed in PR #294: identity
+  only for manual polls; away/Blast/system audited clean; regression
+  test). Its partial note that a skipped first message silenced the
+  next was also fixed in #294 (dedup keys off the last signed
+  message). Re-test package prepared for the parent to route via
+  WakilMesh; acceptance of the fixes not claimed before it arrives.
