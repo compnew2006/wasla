@@ -55,8 +55,15 @@ type CachedMessage struct {
 	IsEdited          bool
 	EditedAt          string
 	IsUnreadCandidate bool
-	CachedAt          int64
-	UpdatedAt         int64
+	// Agent attribution (migration 029): who manually sent this
+	// outgoing message (0 = unknown/system/legacy), the
+	// display-name snapshot at send time, and whether the
+	// customer-visible agent signature was applied to Content.
+	AgentUserID           int64
+	AgentDisplayName      string
+	AgentSignatureApplied bool
+	CachedAt              int64
+	UpdatedAt             int64
 }
 
 // UpsertCachedOptions controls the unread marking of newly cached
@@ -121,6 +128,14 @@ func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID 
 		merged.SenderJID = firstNonBlank(msg.SenderJID, existing.SenderJID)
 		merged.SenderAltJID = firstNonBlank(msg.SenderAltJID, existing.SenderAltJID)
 		merged.SenderDisplayName = firstNonBlank(msg.SenderDisplayName, existing.SenderDisplayName)
+		// Agent attribution is a historical snapshot: the first
+		// recorded sender wins, an echo without attribution never
+		// erases it, and a later stamp only fills an empty one.
+		if existing.AgentUserID == 0 && msg.AgentUserID > 0 {
+			merged.AgentUserID = msg.AgentUserID
+			merged.AgentDisplayName = msg.AgentDisplayName
+			merged.AgentSignatureApplied = msg.AgentSignatureApplied
+		}
 		merged.Content = firstNonBlank(msg.Content, existing.Content)
 		merged.MediaType = firstNonBlank(msg.MediaType, existing.MediaType)
 		merged.Filename = firstNonBlank(msg.Filename, existing.Filename)
@@ -209,12 +224,14 @@ UPDATE cached_messages SET
   sender_jid = ?, sender_display_name = ?, content = ?, timestamp = ?, timestamp_ms = ?,
   is_from_me = ?, media_type = ?, reactions_json = ?, context_metadata = ?,
   filename = ?, url = ?, file_length = ?, is_revoked = ?, revoked_at = ?, revoked_by = ?,
-  is_edited = ?, edited_at = ?, is_unread_candidate = ?, updated_at = ?, pair_evidence = ?, sender_alt_jid = ?
+  is_edited = ?, edited_at = ?, is_unread_candidate = ?, updated_at = ?, pair_evidence = ?, sender_alt_jid = ?,
+  agent_user_id = ?, agent_display_name = ?, agent_signature_applied = ?
 WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND id = ?`,
 			merged.SenderJID, merged.SenderDisplayName, merged.Content, merged.Timestamp, merged.TimestampMs,
 			boolToInt(merged.IsFromMe), merged.MediaType, merged.ReactionsJSON, merged.ContextMetadata,
 			merged.Filename, merged.URL, merged.FileLength, boolToInt(merged.IsRevoked), merged.RevokedAt, merged.RevokedBy,
 			boolToInt(merged.IsEdited), merged.EditedAt, boolToInt(merged.IsUnreadCandidate), merged.UpdatedAt, merged.PairEvidence, merged.SenderAltJID,
+			merged.AgentUserID, merged.AgentDisplayName, boolToInt(merged.AgentSignatureApplied),
 			tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID); err != nil {
 			return CachedMessage{}, err
 		}
@@ -248,14 +265,16 @@ INSERT INTO cached_messages
   (connection_id, device_id, chat_jid, id, seq, sender_jid, sender_display_name,
    content, timestamp, timestamp_ms, is_from_me, media_type, reactions_json,
    context_metadata, filename, url, file_length, is_revoked, revoked_at, revoked_by,
-   is_edited, edited_at, is_unread_candidate, cached_at, updated_at, tenant_id, pair_evidence, sender_alt_jid)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+   is_edited, edited_at, is_unread_candidate, cached_at, updated_at, tenant_id, pair_evidence, sender_alt_jid,
+   agent_user_id, agent_display_name, agent_signature_applied)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID, msg.Seq,
 		msg.SenderJID, msg.SenderDisplayName, msg.Content, msg.Timestamp, msg.TimestampMs,
 		boolToInt(msg.IsFromMe), msg.MediaType, msg.ReactionsJSON, msg.ContextMetadata,
 		msg.Filename, msg.URL, msg.FileLength, boolToInt(msg.IsRevoked), msg.RevokedAt, msg.RevokedBy,
 		boolToInt(msg.IsEdited), msg.EditedAt, boolToInt(msg.IsUnreadCandidate),
-		msg.CachedAt, msg.UpdatedAt, tenantID, msg.PairEvidence, msg.SenderAltJID); err != nil {
+		msg.CachedAt, msg.UpdatedAt, tenantID, msg.PairEvidence, msg.SenderAltJID,
+		msg.AgentUserID, msg.AgentDisplayName, boolToInt(msg.AgentSignatureApplied)); err != nil {
 		return CachedMessage{}, err
 	}
 	if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now); err != nil {
@@ -389,18 +408,20 @@ const cachedMessageColumns = `
   connection_id, device_id, chat_jid, id, seq, sender_jid, sender_display_name,
   content, timestamp, timestamp_ms, is_from_me, media_type, reactions_json,
   context_metadata, filename, url, file_length, is_revoked, revoked_at, revoked_by,
-  is_edited, edited_at, is_unread_candidate, cached_at, updated_at, pair_evidence, sender_alt_jid`
+  is_edited, edited_at, is_unread_candidate, cached_at, updated_at, pair_evidence, sender_alt_jid,
+  agent_user_id, agent_display_name, agent_signature_applied`
 
 func scanCachedMessage(row interface{ Scan(...any) error }) (*CachedMessage, error) {
 	var m CachedMessage
-	var isFromMe, isRevoked, isEdited, isUnread int64
+	var isFromMe, isRevoked, isEdited, isUnread, agentSigned int64
 	var revokedAt, revokedBy, editedAt sql.NullString
 	err := row.Scan(
 		&m.ConnectionID, &m.DeviceID, &m.ChatJID, &m.ID, &m.Seq,
 		&m.SenderJID, &m.SenderDisplayName, &m.Content, &m.Timestamp, &m.TimestampMs,
 		&isFromMe, &m.MediaType, &m.ReactionsJSON, &m.ContextMetadata,
 		&m.Filename, &m.URL, &m.FileLength, &isRevoked, &revokedAt, &revokedBy,
-		&isEdited, &editedAt, &isUnread, &m.CachedAt, &m.UpdatedAt, &m.PairEvidence, &m.SenderAltJID)
+		&isEdited, &editedAt, &isUnread, &m.CachedAt, &m.UpdatedAt, &m.PairEvidence, &m.SenderAltJID,
+		&m.AgentUserID, &m.AgentDisplayName, &agentSigned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -411,6 +432,7 @@ func scanCachedMessage(row interface{ Scan(...any) error }) (*CachedMessage, err
 	m.IsRevoked = isRevoked != 0
 	m.IsEdited = isEdited != 0
 	m.IsUnreadCandidate = isUnread != 0
+	m.AgentSignatureApplied = agentSigned != 0
 	if revokedAt.Valid {
 		m.RevokedAt = revokedAt.String
 	}
@@ -930,6 +952,11 @@ type LastMessagePreview struct {
 	// unknown-message placeholder has empty Text/MediaType.
 	IsRevoked bool
 	RevokedAt string
+	// Agent attribution of the preview message (migration 029) so
+	// the snippet can strip a customer-visible signature instead
+	// of letting it swallow the preview text.
+	AgentDisplayName      string
+	AgentSignatureApplied bool
 }
 
 // GetLastMessagePreviews returns, per chat, the latest message that
@@ -975,7 +1002,7 @@ func (s *Store) GetLastMessagePreviews(ctx context.Context, tenantID string, ref
 			}
 		}
 		rows, err := s.db.QueryContext(ctx, `
-SELECT chat_jid, content, media_type, is_revoked, revoked_at, timestamp_ms, seq
+SELECT chat_jid, content, media_type, is_revoked, revoked_at, timestamp_ms, seq, agent_display_name, agent_signature_applied
 FROM cached_messages
 WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
   AND (content != '' OR media_type != '' OR is_revoked = 1)`,
@@ -984,10 +1011,10 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
 			return nil, err
 		}
 		for rows.Next() {
-			var chatJID, text, mediaType string
-			var isRevoked, timestampMs, seq int64
+			var chatJID, text, mediaType, agentName string
+			var isRevoked, timestampMs, seq, agentSigned int64
 			var revokedAt sql.NullString
-			if err := rows.Scan(&chatJID, &text, &mediaType, &isRevoked, &revokedAt, &timestampMs, &seq); err != nil {
+			if err := rows.Scan(&chatJID, &text, &mediaType, &isRevoked, &revokedAt, &timestampMs, &seq, &agentName, &agentSigned); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -1007,6 +1034,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?
 					preview: LastMessagePreview{
 						Text: text, MediaType: mediaType,
 						IsRevoked: isRevoked != 0, RevokedAt: revokedAt.String,
+						AgentDisplayName: agentName, AgentSignatureApplied: agentSigned != 0,
 					},
 					timestampMs: timestampMs, seq: seq, found: true,
 				}

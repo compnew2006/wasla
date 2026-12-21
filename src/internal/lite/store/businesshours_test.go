@@ -21,7 +21,7 @@ func TestMigration011CreatesBusinessHoursTables(t *testing.T) {
 
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 28, version)
+	require.Equal(t, 29, version)
 
 	// One settings round-trip + one pending claim through the store:
 	// both fail if the migration-011 tables (or their columns) did

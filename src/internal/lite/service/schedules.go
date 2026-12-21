@@ -693,7 +693,7 @@ func (s *ScheduleService) recordCreatedOwnership(ctx context.Context, t *schedul
 		}
 	}
 	chatJID := normalizeWhatsAppJID(phone)
-	if err := s.st.RecordScheduleOwnership(ctx, ownerTenant, t.connectionID, scheduleID, deviceID, user.User.ID, user.User.DisplayName, chatJID); err != nil {
+	if err := s.st.RecordScheduleOwnership(ctx, ownerTenant, t.connectionID, scheduleID, deviceID, user.User.ID, agentDisplayName(user.User), chatJID); err != nil {
 		return scheduleID, err
 	}
 	return scheduleID, nil
@@ -1170,6 +1170,28 @@ func (s *ScheduleService) ChatScheduleAction(ctx context.Context, user *store.Se
 
 // --- shared create / reschedule / action cores ---
 
+// signScheduledText applies the customer-visible agent signature
+// to a scheduled message/caption at CREATION time. Execution
+// happens inside GOWA's schedule worker, which offers no Lite
+// fire-time hook (D30 — the same residual the execution guard
+// documents), so the signature cannot be decided at fire time
+// without touching GOWA: the stored text is signed up front, a
+// later policy change does not rewrite already-created
+// schedules, and the dedup rule does not apply (a scheduled
+// message is a standalone future send). Internal/off modes store
+// the plain text; the creator identity lives in the ownership
+// row either way. An empty caption is never invented.
+func (s *ScheduleService) signScheduledText(ctx context.Context, tenantID, name, text string) string {
+	if strings.TrimSpace(text) == "" || name == "" || tenantID == "" {
+		return text
+	}
+	policy, err := readAgentNamePolicy(ctx, s.st, tenantID)
+	if err != nil || policy.Mode != AgentNameModeCustomer || hasAgentSignature(text, name) {
+		return text
+	}
+	return applyAgentSignature(text, name, policy.Format)
+}
+
 func (s *ScheduleService) createSchedule(ctx context.Context, user *store.SessionUser, deviceID, connectionID string, input CreateScheduleInput, media *MediaScheduleUpload, chatJID string) (domainSend.GenericResponse, error) {
 	t, err := s.resolveTarget(ctx, deviceID, connectionID)
 	if err == nil {
@@ -1196,16 +1218,23 @@ func (s *ScheduleService) createSchedule(ctx context.Context, user *store.Sessio
 			return domainSend.GenericResponse{}, err
 		}
 	}
+	creatorName := ""
+	if user != nil && user.User != nil {
+		creatorName = agentDisplayName(user.User)
+	}
+	ownerTenant := s.ownershipTenant(ctx, t, deviceID)
 	var resp domainSend.GenericResponse
 	if media == nil {
-		resp, err = t.backend.CreateText(ctx, t.backendDeviceID, phone, strings.TrimSpace(input.Message), opts)
+		resp, err = t.backend.CreateText(ctx, t.backendDeviceID, phone,
+			s.signScheduledText(ctx, ownerTenant, creatorName, strings.TrimSpace(input.Message)), opts)
 	} else {
 		if media.File != nil && media.File.Size > MaxMediaUploadBytes {
 			return domainSend.GenericResponse{}, &ValidationError{Msg: fmt.Sprintf("file exceeds the %d byte media limit", MaxMediaUploadBytes)}
 		}
 		resp, err = t.backend.CreateMedia(ctx, t.backendDeviceID, phone, jobs.MediaScheduleInput{
 			Kind: mediaKindFor(media.MIMEType), File: media.File,
-			Filename: media.Filename, MIMEType: media.MIMEType, Caption: media.Caption,
+			Filename: media.Filename, MIMEType: media.MIMEType,
+			Caption: s.signScheduledText(ctx, ownerTenant, creatorName, media.Caption),
 		}, opts)
 	}
 	if err != nil {
@@ -1302,6 +1331,17 @@ func (s *ScheduleService) rescheduleSchedule(ctx context.Context, user *store.Se
 	if current.EndAt != nil {
 		endAt = current.EndAt.Format(time.RFC3339)
 	}
+	// Agent signature: the recreated text carries the original
+	// creator's name in customer mode; an already-signed text is
+	// never signed twice (see signScheduledText).
+	creatorName := ""
+	if user != nil {
+		creatorName = agentDisplayName(user.User)
+	}
+	if owner, oerr := s.st.GetScheduleOwnership(ctx, s.ownershipTenant(ctx, t, deviceID), t.connectionID, scheduleID, deviceID); oerr == nil && owner.CreatedByName != "" {
+		creatorName = owner.CreatedByName
+	}
+	finalMessage = s.signScheduledText(ctx, s.ownershipTenant(ctx, t, deviceID), creatorName, finalMessage)
 	input := CreateScheduleInput{
 		Phone:           current.Phone,
 		Message:         finalMessage,

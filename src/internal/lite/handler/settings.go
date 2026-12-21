@@ -84,6 +84,34 @@ func RegisterSettingsRoutes(r fiber.Router, settings *service.SettingsService) {
 		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "تم حفظ سياسة البريد", "results": got})
 	})
 
+	// Agent name with the message (owner order 2026-12-21): any
+	// chat reader may GET it (the composer preview needs mode,
+	// format and the caller's own display name); only
+	// settings:write (tenant admin) may change the policy.
+	agentName := r.Group("/settings/agent-name")
+	agentName.Get("/", service.RequireAnyPermission("chats:read", "settings:read", "settings:write"), func(c fiber.Ctx) error {
+		got, err := settings.GetAgentNamePolicy(c.Context(), service.SessionUserFromLocals(c))
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "تم جلب إعدادات اسم الوكيل", "results": got})
+	})
+	agentName.Put("/", service.RequirePermission("settings", "write"), func(c fiber.Ctx) error {
+		var body struct {
+			Mode      *string `json:"mode"`
+			Format    *string `json:"format"`
+			AllowSkip *bool   `json:"allow_skip"`
+		}
+		if err := decodeJSON(c, &body); err != nil {
+			return writeError(c, err)
+		}
+		got, err := settings.UpdateAgentNamePolicy(c.Context(), service.SessionUserFromLocals(c), body.Mode, body.Format, body.AllowSkip)
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "تم حفظ إعدادات اسم الوكيل", "results": got})
+	})
+
 	devices := r.Group("/devices/:deviceId")
 	devices.Get("/close-ratings", service.RequirePermission("accounts", "read"), func(c fiber.Ctx) error {
 		deviceID, err := decodeRouteParam(c, "deviceId")

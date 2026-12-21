@@ -370,8 +370,14 @@ func NewSendService(st *store.Store, tenants *TenantService, devices *DeviceServ
 // A gateway timeout returns status "unknown" with no error (the
 // message may already have gone out).
 func (s *SendService) SendText(ctx context.Context, userID int64, deviceID, chatJID, connectionID, message, replyTo, idempotencyKey string) (SendResult, error) {
+	return s.SendTextOpts(ctx, userID, deviceID, chatJID, connectionID, message, replyTo, idempotencyKey, false)
+}
+
+// SendTextOpts is SendText with the one-message agent-signature
+// skip (honoured only when the tenant policy allows it).
+func (s *SendService) SendTextOpts(ctx context.Context, userID int64, deviceID, chatJID, connectionID, message, replyTo, idempotencyKey string, skipSignature bool) (SendResult, error) {
 	return s.sendText(ctx, userID, deviceID, chatJID, connectionID, message, replyTo, idempotencyKey,
-		sendTextOptions{enforcePolicy: true})
+		sendTextOptions{enforcePolicy: true, manual: true, skipSignature: skipSignature})
 }
 
 // sendTextOptions selects the sendText variant. The zero value is
@@ -395,6 +401,14 @@ type sendTextOptions struct {
 	// for an absent connection_id) is a UI convenience and is
 	// forbidden on these execution paths.
 	exactPair bool
+	// manual marks a human agent send (agent-name attribution +
+	// customer-visible signature per tenant policy). System,
+	// away and Blast sends leave it false: no identity, no
+	// signature, ever.
+	manual bool
+	// skipSignature is the composer's one-message opt-out of the
+	// customer-visible signature (policy permitting).
+	skipSignature bool
 }
 
 // sendText is SendText with variant options: user sends enforce
@@ -423,8 +437,12 @@ func (s *SendService) sendText(ctx context.Context, userID int64, deviceID, chat
 	if !enforcePolicy {
 		metaUserID = 0
 	}
+	hashParts := []string{message, replyTo}
+	if opts.skipSignature {
+		hashParts = append(hashParts, "skip-agent-signature")
+	}
 	meta := store.IdempotencyMeta{UserID: metaUserID, DeviceID: target.StorageID, ChatJID: chatJID, ConnectionID: target.ConnectionID, Kind: "text",
-		ContentHash: pollContentHash(message, replyTo)}
+		ContentHash: pollContentHash(hashParts...)}
 	outcome, replay, err := s.st.ClaimIdempotencyKey(ctx, tenantID, key, meta)
 	if err != nil {
 		return SendResult{}, err
@@ -445,6 +463,30 @@ func (s *SendService) sendText(ctx context.Context, userID int64, deviceID, chat
 			s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 			return SendResult{}, err
 		}
+	}
+	// Agent name (manual sends only): record the sender snapshot
+	// whatever the mode; customer mode may sign the dispatched
+	// text. The per-chat lock spans decision -> dispatch -> cache
+	// so the dedup rule is atomic per chat. A replay returned
+	// above and never reaches this decision again.
+	var ident agentIdentity
+	signatureApplied := false
+	if opts.manual {
+		ident = s.resolveAgentIdentity(ctx, userID)
+		policy, perr := readAgentNamePolicy(ctx, s.st, tenantID)
+		if perr != nil {
+			s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+			return SendResult{}, perr
+		}
+		if policy.Mode == AgentNameModeCustomer {
+			defer lockAgentChat(tenantID, target.ConnectionID, target.StorageID, chatJID)()
+		}
+		decision, derr := s.decideAgentSignature(ctx, policy, tenantID, target.ConnectionID, target.StorageID, chatJID, ident, message, opts.skipSignature)
+		if derr != nil {
+			s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+			return SendResult{}, derr
+		}
+		message, signatureApplied = decision.text, decision.applied
 	}
 	messageID, sendErr := executeSend(func() (string, error) {
 		if target.Embedded {
@@ -484,7 +526,7 @@ func (s *SendService) sendText(ctx context.Context, userID int64, deviceID, chat
 	}
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageID, Status: "sent"})
-	s.cacheSentText(ctx, tenantID, userID, connectionID, deviceID, chatJID, messageID, message, replyTo)
+	s.cacheSentText(ctx, tenantID, userID, connectionID, deviceID, chatJID, messageID, message, replyTo, ident, signatureApplied)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }
 
@@ -515,6 +557,12 @@ func hashUploadFile(fh *multipart.FileHeader) (string, string, error) {
 // storage quota (checked before the gateway call); a replay does not
 // double-charge.
 func (s *SendService) SendMedia(ctx context.Context, userID int64, deviceID, chatJID, connectionID string, upload MediaUpload, idempotencyKey string) (SendResult, error) {
+	return s.SendMediaOpts(ctx, userID, deviceID, chatJID, connectionID, upload, idempotencyKey, false)
+}
+
+// SendMediaOpts is SendMedia with the one-message agent-signature
+// skip for the caption (policy permitting).
+func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID, chatJID, connectionID string, upload MediaUpload, idempotencyKey string, skipSignature bool) (SendResult, error) {
 	if upload.File == nil {
 		return SendResult{}, &ValidationError{Msg: "file is required"}
 	}
@@ -556,8 +604,12 @@ func (s *SendService) SendMedia(ctx context.Context, userID int64, deviceID, cha
 		upload.File.Header = make(textproto.MIMEHeader)
 	}
 	upload.File.Header.Set("Content-Type", actualMIME)
+	hashParts := []string{upload.Filename, actualMIME, mediaKindFor(actualMIME), upload.Caption, fmt.Sprint(size), fileHash}
+	if skipSignature {
+		hashParts = append(hashParts, "skip-agent-signature")
+	}
 	meta := store.IdempotencyMeta{UserID: userID, DeviceID: target.StorageID, ChatJID: chatJID, ConnectionID: target.ConnectionID, Kind: "media",
-		ContentHash: pollContentHash(upload.Filename, actualMIME, mediaKindFor(actualMIME), upload.Caption, fmt.Sprint(size), fileHash)}
+		ContentHash: pollContentHash(hashParts...)}
 	outcome, replay, err := s.st.ClaimIdempotencyKey(ctx, tenantID, key, meta)
 	if err != nil {
 		return SendResult{}, err
@@ -581,6 +633,26 @@ func (s *SendService) SendMedia(ctx context.Context, userID int64, deviceID, cha
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, err
 	}
+
+	// Agent name: identity always recorded; the caption is signed
+	// only in customer mode under the dedup rule, and an empty
+	// caption is never invented for a photo without one.
+	ident := s.resolveAgentIdentity(ctx, userID)
+	signatureApplied := false
+	policy, perr := readAgentNamePolicy(ctx, s.st, tenantID)
+	if perr != nil {
+		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+		return SendResult{}, perr
+	}
+	if policy.Mode == AgentNameModeCustomer {
+		defer lockAgentChat(tenantID, target.ConnectionID, target.StorageID, chatJID)()
+	}
+	decision, derr := s.decideAgentSignature(ctx, policy, tenantID, target.ConnectionID, target.StorageID, chatJID, ident, upload.Caption, skipSignature)
+	if derr != nil {
+		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+		return SendResult{}, derr
+	}
+	upload.Caption, signatureApplied = decision.text, decision.applied
 
 	kind := mediaKindFor(actualMIME)
 	messageID, sendErr := executeSend(func() (string, error) {
@@ -606,7 +678,7 @@ func (s *SendService) SendMedia(ctx context.Context, userID int64, deviceID, cha
 	if err := s.st.AddStorageUsage(ctx, tenantID, size); err != nil {
 		log.Printf("lite send: storage usage update failed for tenant %s: %v", tenantID, err)
 	}
-	s.cacheSentMedia(ctx, tenantID, userID, connectionID, deviceID, chatJID, messageID, kind, upload, size)
+	s.cacheSentMedia(ctx, tenantID, userID, connectionID, deviceID, chatJID, messageID, kind, upload, size, ident, signatureApplied)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }
 
@@ -995,11 +1067,15 @@ func (s *SendService) ForwardMessage(ctx context.Context, userID int64, srcDevic
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageIDOut, Status: "sent"})
 	now := time.Now().UTC()
+	// Forward: record who forwarded it (internal label), never a
+	// customer-visible signature on content they did not write.
+	ident := s.resolveAgentIdentity(ctx, userID)
 	_, _ = s.st.RecordSentMessage(ctx, tenantID, userID, store.CachedMessage{
 		ConnectionID: targetConnectionID, DeviceID: targetDeviceID, ChatJID: targetChatJID,
 		ID: messageIDOut, SenderJID: "me", Content: content,
 		Timestamp: time.Now().UTC().Format(time.RFC3339), TimestampMs: now.UnixMilli(),
 		IsFromMe: true, MediaType: mediaType, Filename: filename,
+		AgentUserID: ident.userID, AgentDisplayName: ident.name,
 	})
 	return SendResult{MessageID: messageIDOut, Status: "sent", IdempotencyKey: key}, nil
 }
@@ -1214,12 +1290,15 @@ func isSendOutcomeUnknown(err error) bool {
 // user-linked read state (store.RecordSentMessage). Best-effort:
 // the message already went out, so a cache failure is logged, not returned (a retry with the same key replays
 // and retries the cache write).
-func (s *SendService) cacheSentText(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID, messageID, message, replyTo string) {
+func (s *SendService) cacheSentText(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID, messageID, message, replyTo string, ident agentIdentity, signatureApplied bool) {
 	if messageID == "" {
 		return
 	}
 	if _, err := s.st.GetCachedMessage(ctx, tenantID, connectionID, deviceID, chatJID, messageID); err == nil {
-		return // already cached (e.g. by the live event sink)
+		// Already cached (e.g. by the live event sink, which knows
+		// no agent): fill the attribution only.
+		_ = s.st.StampCachedMessageAgent(ctx, tenantID, connectionID, deviceID, chatJID, messageID, ident.userID, ident.name, signatureApplied)
+		return
 	}
 	now := time.Now().UTC()
 	contextMetadata := ""
@@ -1233,17 +1312,19 @@ func (s *SendService) cacheSentText(ctx context.Context, tenantID string, userID
 		SenderJID: "me", Content: message,
 		Timestamp: now.Format(time.RFC3339), TimestampMs: now.UnixMilli(),
 		IsFromMe: true, ContextMetadata: contextMetadata,
+		AgentUserID: ident.userID, AgentDisplayName: ident.name, AgentSignatureApplied: signatureApplied,
 	})
 	if err != nil {
 		log.Printf("lite send: cache sent message %s failed: %v", messageID, err)
 	}
 }
 
-func (s *SendService) cacheSentMedia(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID, messageID, kind string, upload MediaUpload, size int64) {
+func (s *SendService) cacheSentMedia(ctx context.Context, tenantID string, userID int64, connectionID, deviceID, chatJID, messageID, kind string, upload MediaUpload, size int64, ident agentIdentity, signatureApplied bool) {
 	if messageID == "" {
 		return
 	}
 	if _, err := s.st.GetCachedMessage(ctx, tenantID, connectionID, deviceID, chatJID, messageID); err == nil {
+		_ = s.st.StampCachedMessageAgent(ctx, tenantID, connectionID, deviceID, chatJID, messageID, ident.userID, ident.name, signatureApplied)
 		return
 	}
 	now := time.Now().UTC()
@@ -1256,6 +1337,7 @@ func (s *SendService) cacheSentMedia(ctx context.Context, tenantID string, userI
 		SenderJID: "me", Content: upload.Caption,
 		Timestamp: now.Format(time.RFC3339), TimestampMs: now.UnixMilli(),
 		IsFromMe: true, MediaType: mediaType, Filename: upload.Filename, FileLength: size,
+		AgentUserID: ident.userID, AgentDisplayName: ident.name, AgentSignatureApplied: signatureApplied,
 	})
 	if err != nil {
 		log.Printf("lite send: cache sent media %s failed: %v", messageID, err)

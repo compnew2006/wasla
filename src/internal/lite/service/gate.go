@@ -289,6 +289,8 @@ var routeGateTable = []RouteGate{
 	{Method: "POST", Pattern: "/api/settings/gowa/test", Kind: GatePermission, Keys: []string{"settings:write"}},
 	{Method: "GET", Pattern: "/api/settings/inbox-policy", Kind: GatePermission, Keys: []string{"chats:read", "settings:read", "settings:write"}},
 	{Method: "PUT", Pattern: "/api/settings/inbox-policy", Kind: GatePermission, Keys: []string{"settings:write"}},
+	{Method: "GET", Pattern: "/api/settings/agent-name", Kind: GatePermission, Keys: []string{"chats:read", "settings:read", "settings:write"}},
+	{Method: "PUT", Pattern: "/api/settings/agent-name", Kind: GatePermission, Keys: []string{"settings:write"}},
 	{Method: "GET", Pattern: "/api/devices/:deviceId/close-ratings", Kind: GatePermission, Keys: []string{"accounts:read"}},
 	{Method: "PUT", Pattern: "/api/devices/:deviceId/close-ratings", Kind: GatePermission, Keys: []string{"accounts:write"}},
 	{Method: "GET", Pattern: "/api/devices/:deviceId/call/auto-reject", Kind: GatePermission, Keys: []string{"misc:calls.reject"}},

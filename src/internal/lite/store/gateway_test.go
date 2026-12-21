@@ -19,7 +19,7 @@ func TestGatewayConnectionStoreIsTenantScoped(t *testing.T) {
 	// Migration 003 created the PR4 tables.
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 28, version)
+	require.Equal(t, 29, version)
 
 	tenantA, tenantB := "tnt_aaa", "tnt_bbb"
 	for _, id := range []string{tenantA, tenantB} {

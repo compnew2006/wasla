@@ -39,6 +39,12 @@ func validHTTPURL(raw string) bool {
 }
 
 func (s *SendService) SendLink(ctx context.Context, caller *store.SessionUser, deviceID, chatJID, connectionID, link, caption string, preview LinkPreview, idempotencyKey string) (SendResult, error) {
+	return s.SendLinkOpts(ctx, caller, deviceID, chatJID, connectionID, link, caption, preview, idempotencyKey, false)
+}
+
+// SendLinkOpts is SendLink with the one-message agent-signature
+// skip for the caption (policy permitting).
+func (s *SendService) SendLinkOpts(ctx context.Context, caller *store.SessionUser, deviceID, chatJID, connectionID, link, caption string, preview LinkPreview, idempotencyKey string, skipSignature bool) (SendResult, error) {
 	link = strings.TrimSpace(link)
 	caption = strings.TrimSpace(caption)
 	preview.Title = strings.TrimSpace(preview.Title)
@@ -70,8 +76,12 @@ func (s *SendService) SendLink(ctx context.Context, caller *store.SessionUser, d
 		return SendResult{}, &ValidationError{Msg: "caller is required"}
 	}
 	key := normalizeIdempotencyKey(idempotencyKey)
+	hashParts := []string{link, caption, preview.Title, preview.Description, preview.ThumbnailURL}
+	if skipSignature {
+		hashParts = append(hashParts, "skip-agent-signature")
+	}
 	meta := store.IdempotencyMeta{UserID: caller.User.ID, DeviceID: target.StorageID, ChatJID: chatJID, ConnectionID: target.ConnectionID, Kind: "link",
-		ContentHash: pollContentHash(link, caption, preview.Title, preview.Description, preview.ThumbnailURL)}
+		ContentHash: pollContentHash(hashParts...)}
 	outcome, replay, err := s.st.ClaimIdempotencyKey(ctx, tenantID, key, meta)
 	if err != nil {
 		return SendResult{}, err
@@ -90,6 +100,24 @@ func (s *SendService) SendLink(ctx context.Context, caller *store.SessionUser, d
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, err
 	}
+	// Agent name: identity always recorded; caption signed only
+	// in customer mode under the dedup rule (see agent_name.go).
+	ident := s.resolveAgentIdentity(ctx, caller.User.ID)
+	signatureApplied := false
+	policy, perr := readAgentNamePolicy(ctx, s.st, tenantID)
+	if perr != nil {
+		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+		return SendResult{}, perr
+	}
+	if policy.Mode == AgentNameModeCustomer {
+		defer lockAgentChat(tenantID, target.ConnectionID, target.StorageID, chatJID)()
+	}
+	decision, derr := s.decideAgentSignature(ctx, policy, tenantID, target.ConnectionID, target.StorageID, chatJID, ident, caption, skipSignature)
+	if derr != nil {
+		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
+		return SendResult{}, derr
+	}
+	caption, signatureApplied = decision.text, decision.applied
 	messageID, sendErr := executeSend(func() (string, error) {
 		if target.Embedded {
 			sendCtx, err := s.embeddedSendCtx(ctx, target)
@@ -133,6 +161,6 @@ func (s *SendService) SendLink(ctx context.Context, caller *store.SessionUser, d
 	}
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageID, Status: "sent"})
-	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, caption, "")
+	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, caption, "", ident, signatureApplied)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }

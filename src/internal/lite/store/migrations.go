@@ -1631,6 +1631,22 @@ SELECT 1;
 `,
 		apply: addPendingAwayClaimedAt,
 	},
+	{
+		version: 29,
+		name:    "029_agent_name_attribution",
+		sql: `
+-- Agent name with the message (owner order 2026-12-21): every
+-- manual outgoing message records WHO sent it (agent user id +
+-- display-name snapshot at send time + whether the customer-visible
+-- signature was applied to the sent text), whatever the tenant's
+-- display mode is, so enabling the internal label later works on
+-- history and accountability never depends on the display setting.
+-- Legacy rows keep 0/''/0 — no invented names. The Go apply step
+-- adds the columns guarded for partial legacy databases.
+SELECT 1;
+`,
+		apply: addAgentNameAttribution,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending

@@ -55,6 +55,7 @@ type fakeSender struct {
 	textCalls    int
 	lastText     domainSend.MessageRequest
 	mediaKind    string // image | video | audio | file
+	lastCaption  string
 	mediaCalls   int
 	forwardCalls int
 	pollCalls    int
@@ -103,13 +104,22 @@ func (f *fakeSender) sendMedia(kind string) (domainSend.GenericResponse, error) 
 	return domainSend.GenericResponse{MessageID: "3EB0MEDIA", Status: "sent"}, nil
 }
 
-func (f *fakeSender) SendImage(_ context.Context, _ domainSend.ImageRequest) (domainSend.GenericResponse, error) {
+func (f *fakeSender) SendImage(_ context.Context, req domainSend.ImageRequest) (domainSend.GenericResponse, error) {
+	f.mu.Lock()
+	f.lastCaption = req.Caption
+	f.mu.Unlock()
 	return f.sendMedia("image")
 }
-func (f *fakeSender) SendFile(_ context.Context, _ domainSend.FileRequest) (domainSend.GenericResponse, error) {
+func (f *fakeSender) SendFile(_ context.Context, req domainSend.FileRequest) (domainSend.GenericResponse, error) {
+	f.mu.Lock()
+	f.lastCaption = req.Caption
+	f.mu.Unlock()
 	return f.sendMedia("file")
 }
-func (f *fakeSender) SendVideo(_ context.Context, _ domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+func (f *fakeSender) SendVideo(_ context.Context, req domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+	f.mu.Lock()
+	f.lastCaption = req.Caption
+	f.mu.Unlock()
 	return f.sendMedia("video")
 }
 func (f *fakeSender) SendAudio(_ context.Context, _ domainSend.AudioRequest) (domainSend.GenericResponse, error) {

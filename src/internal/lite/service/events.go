@@ -783,7 +783,7 @@ func (e *EventIngest) Ingest(ctx context.Context, evt IngestEvent) error {
 			}
 			stored = rows[0]
 		}
-		e.broadcast(tenantID, evt, messageResult(stored))
+		e.broadcast(tenantID, evt, e.messageResult(ctx, tenantID, stored))
 		// Restricted Blast: finalize the STOP opt-out recorded
 		// before persist (no automatic reply, ever).
 		if evt.Code == "MESSAGE_RECEIVED" {
@@ -941,7 +941,9 @@ func (e *EventIngest) broadcast(tenantID string, evt IngestEvent, result map[str
 
 // messageResult shapes a cached message like Lite's normalized
 // incoming message (extractWsIncomingMessage in src/lib/events.ts).
-func messageResult(m store.CachedMessage) map[string]any {
+// The internal agent label rides along only in internal mode; the
+// hub redacts it with the content for recipients without access.
+func (e *EventIngest) messageResult(ctx context.Context, tenantID string, m store.CachedMessage) map[string]any {
 	result := map[string]any{
 		"id":                  m.ID,
 		"chat_jid":            m.ChatJID,
@@ -957,6 +959,11 @@ func messageResult(m store.CachedMessage) map[string]any {
 	}
 	if strings.TrimSpace(m.ContextMetadata) != "" {
 		result["context_metadata"] = m.ContextMetadata
+	}
+	if m.IsFromMe && m.AgentDisplayName != "" {
+		if policy, err := readAgentNamePolicy(ctx, e.st, tenantID); err == nil && policy.Mode == AgentNameModeInternal {
+			result["agent_display_name"] = m.AgentDisplayName
+		}
 	}
 	return result
 }

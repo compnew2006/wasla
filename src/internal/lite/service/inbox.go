@@ -259,24 +259,30 @@ type ReactionInfo struct {
 // embedded reactions table) and from the cached_messages overlay
 // where it does not (Lite syncAndMergeChatMessages).
 type UnifiedMessage struct {
-	ID                string         `json:"id"`
-	ChatJID           string         `json:"chat_jid"`
-	DeviceID          string         `json:"device_id,omitempty"`
-	SenderJID         string         `json:"sender_jid"`
-	SenderDisplayName string         `json:"sender_display_name,omitempty"`
-	Content           string         `json:"content"`
-	Timestamp         string         `json:"timestamp"`
-	IsFromMe          bool           `json:"is_from_me"`
-	MediaType         string         `json:"media_type"`
-	Reactions         []ReactionInfo `json:"reactions"`
-	Filename          string         `json:"filename"`
-	URL               string         `json:"url"`
-	FileLength        uint64         `json:"file_length"`
-	IsRevoked         bool           `json:"is_revoked,omitempty"`
-	RevokedAt         string         `json:"revoked_at,omitempty"`
-	RevokedBy         string         `json:"revoked_by,omitempty"`
-	IsEdited          bool           `json:"is_edited,omitempty"`
-	EditedAt          string         `json:"edited_at,omitempty"`
+	ID                string `json:"id"`
+	ChatJID           string `json:"chat_jid"`
+	DeviceID          string `json:"device_id,omitempty"`
+	SenderJID         string `json:"sender_jid"`
+	SenderDisplayName string `json:"sender_display_name,omitempty"`
+	// AgentDisplayName is the internal agent label (owner order
+	// 2026-12-21): present only in internal mode on a manual
+	// outgoing message with a recorded sender. In customer mode
+	// the name is already inside Content; in off mode it is
+	// withheld. The identity is recorded regardless of mode.
+	AgentDisplayName string         `json:"agent_display_name,omitempty"`
+	Content          string         `json:"content"`
+	Timestamp        string         `json:"timestamp"`
+	IsFromMe         bool           `json:"is_from_me"`
+	MediaType        string         `json:"media_type"`
+	Reactions        []ReactionInfo `json:"reactions"`
+	Filename         string         `json:"filename"`
+	URL              string         `json:"url"`
+	FileLength       uint64         `json:"file_length"`
+	IsRevoked        bool           `json:"is_revoked,omitempty"`
+	RevokedAt        string         `json:"revoked_at,omitempty"`
+	RevokedBy        string         `json:"revoked_by,omitempty"`
+	IsEdited         bool           `json:"is_edited,omitempty"`
+	EditedAt         string         `json:"edited_at,omitempty"`
 }
 
 // Pagination is the page window of a message list.
@@ -1199,7 +1205,7 @@ func (s *InboxService) enrichEmbeddedChat(ctx context.Context, dev ScopedDevice,
 		c.LastMessageRevoked = p.IsRevoked
 		c.LastMessageRevokedAt = p.RevokedAt
 		if snippetVisible(row.JID) {
-			c.LastMessageText = p.Text
+			c.LastMessageText = snippetText(p)
 		}
 	}
 	return c
@@ -1238,10 +1244,20 @@ func (s *InboxService) enrichRemoteChat(dev ScopedDevice, info domainChat.ChatIn
 		c.LastMessageRevoked = p.IsRevoked
 		c.LastMessageRevokedAt = p.RevokedAt
 		if snippetVisible(info.JID) {
-			c.LastMessageText = p.Text
+			c.LastMessageText = snippetText(p)
 		}
 	}
 	return c
+}
+
+// snippetText is the chat-list preview text: a customer-visible
+// agent signature is stripped so it cannot swallow the snippet;
+// internal mode never enters the content, so nothing to strip.
+func snippetText(p store.LastMessagePreview) string {
+	if p.AgentSignatureApplied {
+		return stripAgentSignature(p.Text, p.AgentDisplayName)
+	}
+	return p.Text
 }
 
 // --- Messages ---
@@ -1347,11 +1363,12 @@ func (s *InboxService) listMessagesForTarget(ctx context.Context, target *Resolv
 	}
 	merged := res.Data
 	added := 0
+	showAgent := s.agentLabelVisible(ctx)
 	for _, c := range revoked {
 		if liveIDs[c.ID] {
 			continue // live row wins; overlay already flagged it
 		}
-		merged = append(merged, cachedToUnifiedMessage(target.StorageID, c))
+		merged = append(merged, cachedToUnifiedMessage(target.StorageID, c, showAgent))
 		added++
 	}
 	sort.SliceStable(merged, func(i, j int) bool {
@@ -1405,7 +1422,7 @@ func (s *InboxService) revokedCachedMessages(ctx context.Context, target *Resolv
 // cachedToUnifiedMessage projects a retained revoked row onto the
 // message contract. A placeholder (unknown message) carries empty
 // content/media — the UI renders the deleted-no-content line.
-func cachedToUnifiedMessage(deviceID string, c store.CachedMessage) UnifiedMessage {
+func cachedToUnifiedMessage(deviceID string, c store.CachedMessage, showAgent bool) UnifiedMessage {
 	reactions := []ReactionInfo{}
 	if c.ReactionsJSON != "" && c.ReactionsJSON != "[]" {
 		var parsed []ReactionInfo
@@ -1417,10 +1434,15 @@ func cachedToUnifiedMessage(deviceID string, c store.CachedMessage) UnifiedMessa
 	if c.FileLength > 0 {
 		fileLength = uint64(c.FileLength)
 	}
+	agentName := ""
+	if showAgent {
+		agentName = c.AgentDisplayName
+	}
 	return UnifiedMessage{
 		ID: c.ID, ChatJID: c.ChatJID, DeviceID: deviceID,
 		SenderJID: c.SenderJID, SenderDisplayName: c.SenderDisplayName,
-		Content: c.Content, Timestamp: c.Timestamp, IsFromMe: c.IsFromMe,
+		AgentDisplayName: agentName,
+		Content:          c.Content, Timestamp: c.Timestamp, IsFromMe: c.IsFromMe,
 		MediaType: c.MediaType, Reactions: reactions,
 		Filename: c.Filename, URL: c.URL, FileLength: fileLength,
 		IsRevoked: true, RevokedAt: c.RevokedAt, RevokedBy: c.RevokedBy,
@@ -1455,6 +1477,10 @@ func (s *InboxService) overlayCachedMessageFields(ctx context.Context, target *R
 	cached, err := s.st.ListCachedMessagesByIDs(ctx, tenantID, target.ConnectionID, target.StorageID, chatJID, ids)
 	if err != nil {
 		return
+	}
+	showAgent := false
+	if policy, perr := readAgentNamePolicy(ctx, s.st, tenantID); perr == nil {
+		showAgent = policy.Mode == AgentNameModeInternal
 	}
 	for i := range msgs {
 		c, ok := cached[msgs[i].ID]
@@ -1497,7 +1523,22 @@ func (s *InboxService) overlayCachedMessageFields(ctx context.Context, target *R
 		}
 		msgs[i].IsEdited = c.IsEdited
 		msgs[i].EditedAt = c.EditedAt
+		if showAgent && msgs[i].IsFromMe {
+			msgs[i].AgentDisplayName = c.AgentDisplayName
+		}
 	}
+}
+
+// agentLabelVisible reports whether the internal agent label may
+// show for the caller's tenant (internal mode only). Any doubt
+// hides it — the recorded identity is unaffected.
+func (s *InboxService) agentLabelVisible(ctx context.Context) bool {
+	tenantID, _, err := TenantFromSession(ctx)
+	if err != nil {
+		return false
+	}
+	policy, err := readAgentNamePolicy(ctx, s.st, tenantID)
+	return err == nil && policy.Mode == AgentNameModeInternal
 }
 
 // VerifyEmbeddedChat verifies one chat exists on one embedded device

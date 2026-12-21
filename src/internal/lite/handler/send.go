@@ -27,16 +27,17 @@ func RegisterSendRoutes(r fiber.Router, svc *service.SendService) {
 	r.Post("/unified/chats/:deviceId/:jid/send", service.RequirePermission("chats", "write"), func(c fiber.Ctx) error {
 		userID := service.SessionUserFromLocals(c).User.ID
 		var body struct {
-			Message        string `json:"message"`
-			ReplyMessageID string `json:"reply_message_id"`
-			IdempotencyKey string `json:"idempotency_key"`
+			Message            string `json:"message"`
+			ReplyMessageID     string `json:"reply_message_id"`
+			IdempotencyKey     string `json:"idempotency_key"`
+			SkipAgentSignature bool   `json:"skip_agent_signature"`
 		}
 		if err := decodeJSON(c, &body); err != nil {
 			return writeError(c, err)
 		}
-		res, err := svc.SendText(c.Context(), userID,
+		res, err := svc.SendTextOpts(c.Context(), userID,
 			decodedParam(c, "deviceId"), decodedParam(c, "jid"), requestConnectionID(c),
-			body.Message, body.ReplyMessageID, body.IdempotencyKey)
+			body.Message, body.ReplyMessageID, body.IdempotencyKey, body.SkipAgentSignature)
 		if err != nil {
 			return writeError(c, err)
 		}
@@ -59,14 +60,15 @@ func RegisterSendRoutes(r fiber.Router, svc *service.SendService) {
 				"code": "VALIDATION_ERROR", "message": "file is required",
 			})
 		}
-		res, err := svc.SendMedia(c.Context(), userID,
+		res, err := svc.SendMediaOpts(c.Context(), userID,
 			decodedParam(c, "deviceId"), decodedParam(c, "jid"), requestConnectionID(c),
 			service.MediaUpload{
 				File:     fh,
 				Filename: fh.Filename,
 				MIMEType: mediaUploadMIME(c, fh),
 				Caption:  strings.TrimSpace(c.FormValue("caption")),
-			}, strings.TrimSpace(c.FormValue("idempotency_key")))
+			}, strings.TrimSpace(c.FormValue("idempotency_key")),
+			c.FormValue("skip_agent_signature") == "true")
 		if err != nil {
 			return writeError(c, err)
 		}
@@ -88,15 +90,16 @@ func RegisterSendRoutes(r fiber.Router, svc *service.SendService) {
 			PreviewDescription  string `json:"preview_description"`
 			PreviewThumbnailURL string `json:"preview_thumbnail_url"`
 			IdempotencyKey      string `json:"idempotency_key"`
+			SkipAgentSignature  bool   `json:"skip_agent_signature"`
 		}
 		if err := decodeJSON(c, &body); err != nil {
 			return writeError(c, err)
 		}
-		res, err := svc.SendLink(c.Context(), service.SessionUserFromLocals(c),
+		res, err := svc.SendLinkOpts(c.Context(), service.SessionUserFromLocals(c),
 			decodedParam(c, "deviceId"), decodedParam(c, "jid"), requestConnectionID(c),
 			body.Link, body.Caption,
 			service.LinkPreview{Title: body.PreviewTitle, Description: body.PreviewDescription, ThumbnailURL: body.PreviewThumbnailURL},
-			body.IdempotencyKey)
+			body.IdempotencyKey, body.SkipAgentSignature)
 		if err != nil {
 			return writeError(c, err)
 		}
