@@ -85,13 +85,18 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 // the latest inbound message time and the latest agent-attributed
 // outgoing message (who, when). Zero values mean none recorded.
 type AgentChatActivity struct {
-	LastInboundMs  int64
+	LastInboundMs int64
+	// Latest eligible manual team activity (any agent-attributed
+	// outgoing message: signed, skipped, or dedup-unsigned). The
+	// 30-minute silence gap is measured from here, so recent
+	// unsigned team activity suppresses a repeat signature.
 	LastAgentID    int64
 	LastAgentMs    int64
 	LastAgentFound bool
 	// Latest customer-signed message: a one-message skip does not
-	// consume the signature slot, so dedup keys off the last
-	// SIGNED message, not merely the last agent message.
+	// consume the signature slot, so whether a signature is owed
+	// keys off the last SIGNED message, separate from the gap
+	// clock above.
 	LastSignedID    int64
 	LastSignedMs    int64
 	LastSignedFound bool
