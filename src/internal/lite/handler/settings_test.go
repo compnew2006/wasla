@@ -15,6 +15,7 @@ import (
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/store"
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func testSettingsApp(t *testing.T, st *store.Store, fake *handlerFakeDevices) *fiber.App {
@@ -44,6 +45,8 @@ func TestSettingsRoutesRequireAuth(t *testing.T) {
 		{"POST", "/api/settings/gowa/test"},
 		{"GET", "/api/settings/inbox-policy"},
 		{"PUT", "/api/settings/inbox-policy"},
+		{"GET", "/api/settings/agent-name"},
+		{"PUT", "/api/settings/agent-name"},
 		{"GET", "/api/devices/" + dev + "/close-ratings"},
 		{"PUT", "/api/devices/" + dev + "/close-ratings"},
 		{"GET", "/api/devices/" + dev + "/call/auto-reject"},
@@ -161,4 +164,59 @@ func TestSettingsDeviceRoutesHTTPFlow(t *testing.T) {
 
 	status, body, _ = doReq(t, app, "GET", rejectPath, nil, tokenB)
 	require.Equal(t, http.StatusNotFound, status, "body: %v", body)
+}
+
+// Agent name with the message (owner order 2026-12-21): tenant
+// admin owns the policy, an agent may read it for the composer
+// preview but never change it, and tenants never see each
+// other's policy.
+func TestSettingsAgentNameHTTPFlow(t *testing.T) {
+	st := openTestStore(t)
+	app := testSettingsApp(t, st, newHandlerFakeDevices())
+	tokenA := mustTenantAdmin(t, app, st, 0, "agent-name-a")
+	tokenB := mustTenantAdmin(t, app, st, 0, "agent-name-b")
+
+	status, body, _ := doReq(t, app, "GET", "/api/settings/agent-name", nil, tokenA)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	results, _ := body["results"].(map[string]any)
+	require.Equal(t, "internal", results["mode"], "internal is the default")
+	require.Equal(t, "prefix", results["format"])
+	require.Equal(t, true, results["allow_skip"])
+	require.Equal(t, "Admin agent-name-a", results["display_name"])
+
+	status, body, _ = doReq(t, app, "PUT", "/api/settings/agent-name", map[string]any{
+		"mode": "customer", "format": "suffix", "allow_skip": false,
+	}, tokenA)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	results, _ = body["results"].(map[string]any)
+	require.Equal(t, "customer", results["mode"])
+	require.Equal(t, "suffix", results["format"])
+	require.Equal(t, false, results["allow_skip"])
+
+	status, body, _ = doReq(t, app, "PUT", "/api/settings/agent-name", map[string]any{"mode": "bogus"}, tokenA)
+	require.Equal(t, http.StatusBadRequest, status, "body: %v", body)
+
+	// Cross-tenant: B still reads its own default, never A's.
+	status, body, _ = doReq(t, app, "GET", "/api/settings/agent-name", nil, tokenB)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	results, _ = body["results"].(map[string]any)
+	require.Equal(t, "internal", results["mode"])
+
+	// An agent reads (composer preview) but cannot change policy.
+	tenantA := tenantIDForToken(t, app, tokenA)
+	hash, err := bcrypt.GenerateFromPassword([]byte("agentpass123"), bcrypt.MinCost)
+	require.NoError(t, err)
+	_, err = st.CreateUser(context.Background(), &store.User{
+		TenantID: &tenantA, Username: "agent-name-agent", DisplayName: "أحمد",
+		Role: "agent", PasswordHash: string(hash), IsActive: true,
+	})
+	require.NoError(t, err)
+	agentToken := loginAs(t, app, "agent-name-agent", "agentpass123")
+	status, body, _ = doReq(t, app, "GET", "/api/settings/agent-name", nil, agentToken)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	results, _ = body["results"].(map[string]any)
+	require.Equal(t, "customer", results["mode"])
+	require.Equal(t, "أحمد", results["display_name"], "preview carries the caller's own name")
+	status, _, _ = doReq(t, app, "PUT", "/api/settings/agent-name", map[string]any{"mode": "off"}, agentToken)
+	require.Equal(t, http.StatusForbidden, status, "agents never change the policy")
 }

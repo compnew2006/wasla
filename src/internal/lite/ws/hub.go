@@ -602,6 +602,7 @@ func RedactContentEvent(event WsEvent, reason string) WsEvent {
 		}
 	default: // MESSAGE_RECEIVED / MESSAGE_EDITED / MESSAGE
 		redacted["content"] = ""
+		redacted["agent_display_name"] = ""
 		redacted["filename"] = ""
 		redacted["url"] = ""
 		redacted["file_length"] = 0

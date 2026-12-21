@@ -158,7 +158,7 @@ func (s *SendService) sendPoll(ctx context.Context, caller *store.SessionUser, d
 	}
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageID, Status: "sent"})
-	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, question, "")
+	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, question, "", s.resolveAgentIdentity(ctx, caller.User.ID), false)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }
 
