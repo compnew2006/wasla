@@ -300,16 +300,19 @@ func (s *SendService) decideAgentSignature(ctx context.Context, policy AgentName
 // last agent message, a different agent is speaking now, or the
 // team has been silent for agentSignatureGap.
 func shouldSign(act store.AgentChatActivity, userID int64, now time.Time) bool {
-	if !act.LastAgentFound {
+	if !act.LastSignedFound {
+		// Nothing signed yet — including when the first message
+		// was sent with the one-message skip: the skip does not
+		// consume the signature slot.
 		return true
 	}
-	if act.LastInboundMs > act.LastAgentMs {
+	if act.LastInboundMs > act.LastSignedMs {
 		return true
 	}
-	if act.LastAgentID != userID {
+	if act.LastSignedID != userID {
 		return true
 	}
-	return now.UnixMilli()-act.LastAgentMs >= agentSignatureGap.Milliseconds()
+	return now.UnixMilli()-act.LastSignedMs >= agentSignatureGap.Milliseconds()
 }
 
 // Per-chat send locks: the dedup decision and the cache write it
