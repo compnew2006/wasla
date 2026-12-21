@@ -2014,3 +2014,50 @@ source + official pin rebuild. Blast gate untouched, still locked.
   next was also fixed in #294 (dedup keys off the last signed
   message). Re-test package prepared for the parent to route via
   WakilMesh; acceptance of the fixes not claimed before it arrives.
+  Instinct re-tested d79b1545 on 2026-12-21 03:58 Cairo: the two
+  original blockers were closed (UI wired; automatic poll unsigned
+  and does not reset dedup) and the accepted scope held (internal
+  label separate with plain text, Off/Internal/Customer +
+  prefix/suffix saved, skip gated server-side, skip sequence,
+  migration 028→029, tenant isolation + settings:write, Blast
+  default-off, one signature in 25 concurrent resends, same-key
+  replay, build/vet + CI 5/5; full go test did not complete on
+  their side). Two new defects, both fixed:
+  (1) **Duplicate signature (blocker, from #294):** signed at
+  minute 0, unsigned reply at 29, reply at 31 signed again despite
+  team activity 2 minutes earlier (passed on 171b0389, failed on
+  d79b1545). #294 keyed dedup off the last signed message so a
+  skip would not consume the slot, which also made the 30-minute
+  silence gap run from the last signed message. Fix in PR #296
+  (merge 1be1ed93, head CI 5/5, merge CI success): the two clocks
+  are separate — whether a signature is owed keys off the last
+  signed message (none signed yet / customer reply since / agent
+  change; a skip consumes none), while the silence gap runs from
+  the last eligible manual team activity (signed, skipped, or
+  dedup-unsigned; a skip resets the silence clock without
+  consuming the slot). Regression: deterministic fake-clock table
+  (exact 0/29/31 unsigned + skipped variants, skip-first,
+  customer-reply-then-skip, switch, real gap, 30-minute boundary),
+  integration 0/29/31 with backdated rows, skip-resets-silence
+  integration, 25 concurrent first messages sign exactly once,
+  same-key replay dispatches nothing. Local: go build ok, vet
+  clean, full internal/lite suite ok, race on agent-name tests ok.
+  (2) **Stale label after saving Off (UI):** the old internal
+  label stayed on an open chat's bubble 5s after saving Off;
+  reload removed it (API already label-free). Root cause: the
+  save invalidated only the settings query while the label rides
+  inside the cached messages payload. Fix in Gowa-Lite PR #58
+  (merge ef62f3c; lint clean, build ok, npm test 1353/1353 with a
+  new no-reload regression test): save publishes the policy to
+  the shared settings query at once and invalidates every cached
+  message history; the bubble also gates on the live policy mode
+  so a stale payload cannot keep showing the label. Off hides
+  immediately, Internal shows, Customer updates the composer
+  preview. Behaviour-only change, no new pixels/layout, so no new
+  screenshots. Pin rebuild PR #297 (merge aadb4a2c, head CI 5/5
+  after stating the new pin in NOTICE/README/embed/inventory;
+  rebuild --check OK; smoke / + /health 200, no pairing).
+  Blast gate untouched, still locked. Live WhatsApp
+  signature/dedup remains needs-live-test (owner-approved test
+  number). Re-test package prepared for the parent to route to
+  instinct-sa via WakilMesh only; acceptance not claimed.
