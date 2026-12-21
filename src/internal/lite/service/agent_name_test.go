@@ -308,3 +308,65 @@ func TestAgentNameScheduledSignedAtCreation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "تذكير", env2.backend.created[0].message)
 }
+
+// Regression (Instinct blocker on #292): the automatic
+// close-rating poll is a system message — it must carry no agent
+// identity, while a manual poll records its creator. Away and
+// Blast sends likewise record no identity.
+func TestAgentNameSystemPollAwayBlastNoIdentity(t *testing.T) {
+	env := newSendEnv(t)
+	setAgentPolicy(t, env, env.tenantA.ID, `{"mode":"customer","format":"prefix","allow_skip":true}`)
+
+	// Manual poll: creator recorded, question never signed.
+	res, err := env.svc.SendPoll(env.ctxA, env.ienv.sessionA(), inboxDevA, inboxChatA1, "",
+		"كيف كانت الخدمة؟", []string{"ممتازة", "ضعيفة"}, 1, "agent-poll-manual")
+	require.NoError(t, err)
+	row := cachedByID(t, env, env.tenantA.ID, inboxDevA, inboxChatA1, res.MessageID)
+	require.Equal(t, env.userA.ID, row.AgentUserID)
+	require.Equal(t, "Acme Admin", row.AgentDisplayName)
+	require.Equal(t, "كيف كانت الخدمة؟", row.Content)
+	require.False(t, row.AgentSignatureApplied)
+
+	// Automatic close-rating poll (system): no agent identity.
+	env.sender.nextID = ""
+	res2, err := env.svc.SendSystemPoll(env.ctxA, env.userA.ID, inboxDevA, inboxChatA2, "",
+		"قيّم خدمتنا", []string{"5", "4", "3", "2", "1"}, "agent-poll-system")
+	require.NoError(t, err)
+	row2 := cachedByID(t, env, env.tenantA.ID, inboxDevA, inboxChatA2, res2.MessageID)
+	require.Equal(t, int64(0), row2.AgentUserID, "system poll must not be attributed to an agent")
+	require.Empty(t, row2.AgentDisplayName)
+	require.False(t, row2.AgentSignatureApplied)
+
+	// Away reply: no identity, no signature.
+	res3, err := env.svc.SendAwayReplyText(env.ctxA, inboxDevA, inboxChatA1, "", "نحن خارج أوقات العمل", "agent-away-1")
+	require.NoError(t, err)
+	require.Equal(t, "نحن خارج أوقات العمل", env.sender.lastText.Message)
+	row3 := cachedByID(t, env, env.tenantA.ID, inboxDevA, inboxChatA1, res3.MessageID)
+	require.Equal(t, int64(0), row3.AgentUserID)
+	require.Empty(t, row3.AgentDisplayName)
+
+	// Blast send: no identity, no signature.
+	res4, err := env.svc.SendBlastText(env.ctxA, inboxDevA, inboxChatA1, "", "عرض خاص", "agent-blast-1")
+	require.NoError(t, err)
+	require.Equal(t, "عرض خاص", env.sender.lastText.Message)
+	row4 := cachedByID(t, env, env.tenantA.ID, inboxDevA, inboxChatA1, res4.MessageID)
+	require.Equal(t, int64(0), row4.AgentUserID)
+	require.Empty(t, row4.AgentDisplayName)
+}
+
+// A one-message skip does not consume the signature slot: the
+// next consecutive message from the same agent still signs, and
+// only then does dedup silence the following ones.
+func TestAgentNameSkipDoesNotConsumeSignatureSlot(t *testing.T) {
+	env := newSendEnv(t)
+	setAgentPolicy(t, env, env.tenantA.ID, `{"mode":"customer","format":"prefix","allow_skip":true}`)
+	_, err := env.svc.SendTextOpts(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "رسالة رسمية", "", "agent-skip-first", true)
+	require.NoError(t, err)
+	require.Equal(t, "رسالة رسمية", env.sender.lastText.Message)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "السلام عليكم", "", "agent-after-skip")
+	require.NoError(t, err)
+	require.Equal(t, "*Acme Admin:* السلام عليكم", env.sender.lastText.Message)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "أقدر أساعدك؟", "", "agent-after-sign")
+	require.NoError(t, err)
+	require.Equal(t, "أقدر أساعدك؟", env.sender.lastText.Message)
+}

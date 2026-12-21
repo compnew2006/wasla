@@ -89,6 +89,12 @@ type AgentChatActivity struct {
 	LastAgentID    int64
 	LastAgentMs    int64
 	LastAgentFound bool
+	// Latest customer-signed message: a one-message skip does not
+	// consume the signature slot, so dedup keys off the last
+	// SIGNED message, not merely the last agent message.
+	LastSignedID    int64
+	LastSignedMs    int64
+	LastSignedFound bool
 }
 
 // AgentChatActivityFor reads the dedup evidence for one chat on one
@@ -124,5 +130,19 @@ ORDER BY timestamp_ms DESC, seq DESC LIMIT 1`,
 		return out, err
 	}
 	out.LastAgentFound = true
+	err = s.db.QueryRowContext(ctx, `
+SELECT agent_user_id, timestamp_ms FROM cached_messages
+WHERE tenant_id = ? AND device_id = ? AND chat_jid = ?
+  AND connection_id IN (?, '') AND is_from_me = 1 AND agent_user_id > 0
+  AND agent_signature_applied = 1
+ORDER BY timestamp_ms DESC, seq DESC LIMIT 1`,
+		tenantID, deviceID, chatJID, connectionID).Scan(&out.LastSignedID, &out.LastSignedMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	out.LastSignedFound = true
 	return out, nil
 }

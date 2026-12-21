@@ -158,7 +158,16 @@ func (s *SendService) sendPoll(ctx context.Context, caller *store.SessionUser, d
 	}
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageID, Status: "sent"})
-	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, question, "", s.resolveAgentIdentity(ctx, caller.User.ID), false)
+	// Agent identity only for a MANUAL poll (enforce): the
+	// automatic close-rating poll is a system message and must
+	// carry no agent name, internally or externally (Instinct
+	// blocker on #292). Away/Blast/system text already pass
+	// manual=false through sendText and record no identity.
+	ident := agentIdentity{}
+	if enforce {
+		ident = s.resolveAgentIdentity(ctx, caller.User.ID)
+	}
+	s.cacheSentText(ctx, tenantID, caller.User.ID, connectionID, deviceID, chatJID, messageID, question, "", ident, false)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }
 
