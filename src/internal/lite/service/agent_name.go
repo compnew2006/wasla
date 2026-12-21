@@ -34,11 +34,20 @@ import (
 // Customer-mode dedup: the signature appears on the first manual
 // message after the customer's reply, when the agent changes, or
 // after agentSignatureGap of silence from the team; consecutive
-// messages from the same agent go unsigned. The decision reads
-// the cached history (store.AgentChatActivityFor) under a
-// per-chat lock, so two simultaneous first messages cannot both
-// sign, and an idempotency replay never re-decides (it returns
-// the stored result before this code runs).
+// messages from the same agent go unsigned. The silence gap is
+// measured from the last eligible manual team activity — signed,
+// skipped, or unsigned by dedup alike — never from the last
+// signed message alone: an unsigned reply at minute 29 means the
+// team was active then, so a reply at minute 31 must not sign
+// again (Instinct retest blocker on d79b1545). A one-message
+// skip is team activity for the gap but does not consume the
+// signature slot: when a signature is owed (none signed yet, or
+// the customer replied since the last signed message), the next
+// unskipped message still signs. The decision reads the cached
+// history (store.AgentChatActivityFor) under a per-chat lock, so
+// two simultaneous first messages cannot both sign, and an
+// idempotency replay never re-decides (it returns the stored
+// result before this code runs).
 
 const (
 	AgentNameModeOff      = "off"
@@ -296,23 +305,34 @@ func (s *SendService) decideAgentSignature(ctx context.Context, policy AgentName
 }
 
 // shouldSign is the dedup rule, pure for tests: sign when no
-// agent message is recorded yet, the customer replied since the
-// last agent message, a different agent is speaking now, or the
-// team has been silent for agentSignatureGap.
+// signed message is recorded yet, the customer replied since
+// the last signed message, a different agent than the last
+// signer is speaking now, or the team has been silent for
+// agentSignatureGap. The silence clock runs from the last
+// eligible manual team activity (LastAgentMs: signed, skipped,
+// or dedup-unsigned), separate from the signature slot — a skip
+// resets the silence clock without consuming the slot, and an
+// unsigned dedup reply at minute 29 keeps minute 31 unsigned.
 func shouldSign(act store.AgentChatActivity, userID int64, now time.Time) bool {
 	if !act.LastSignedFound {
-		// Nothing signed yet — including when the first message
-		// was sent with the one-message skip: the skip does not
+		// Nothing signed yet — including when earlier messages
+		// were sent with the one-message skip: the skip does not
 		// consume the signature slot.
 		return true
 	}
 	if act.LastInboundMs > act.LastSignedMs {
+		// A signature is owed since the customer's reply; an
+		// intervening skip does not consume that slot either.
 		return true
 	}
 	if act.LastSignedID != userID {
 		return true
 	}
-	return now.UnixMilli()-act.LastSignedMs >= agentSignatureGap.Milliseconds()
+	lastTeamMs := act.LastSignedMs
+	if act.LastAgentFound && act.LastAgentMs > lastTeamMs {
+		lastTeamMs = act.LastAgentMs
+	}
+	return now.UnixMilli()-lastTeamMs >= agentSignatureGap.Milliseconds()
 }
 
 // Per-chat send locks: the dedup decision and the cache write it

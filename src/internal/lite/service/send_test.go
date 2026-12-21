@@ -54,7 +54,8 @@ type fakeSender struct {
 	mu           sync.Mutex
 	textCalls    int
 	lastText     domainSend.MessageRequest
-	mediaKind    string // image | video | audio | file
+	texts        []string // every dispatched text, in call order
+	mediaKind    string   // image | video | audio | file
 	lastCaption  string
 	mediaCalls   int
 	forwardCalls int
@@ -74,6 +75,7 @@ func (f *fakeSender) SendText(_ context.Context, req domainSend.MessageRequest) 
 	defer f.mu.Unlock()
 	f.textCalls++
 	f.lastText = req
+	f.texts = append(f.texts, req.Message)
 	if f.panicWith != nil {
 		panic(f.panicWith)
 	}

@@ -2,6 +2,9 @@ package service_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -369,4 +372,142 @@ func TestAgentNameSkipDoesNotConsumeSignatureSlot(t *testing.T) {
 	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "أقدر أساعدك؟", "", "agent-after-sign")
 	require.NoError(t, err)
 	require.Equal(t, "أقدر أساعدك؟", env.sender.lastText.Message)
+}
+
+// Regression (Instinct retest blocker on d79b1545): signed at
+// minute 0, unsigned reply at minute 29, reply at minute 31
+// signed again even though team activity was 2 minutes earlier.
+// The 30-minute gap runs from the last eligible manual team
+// activity, not from the last signed message. Deterministic:
+// cached rows are backdated to the exact scenario minutes.
+func TestAgentNameGapCountsFromLastTeamActivity(t *testing.T) {
+	env := newSendEnv(t)
+	setAgentPolicy(t, env, env.tenantA.ID, `{"mode":"customer","format":"prefix","allow_skip":true}`)
+	backdate := func(id string, ago time.Duration) {
+		t.Helper()
+		_, err := env.st.ExecForTest(context.Background(),
+			`UPDATE cached_messages SET timestamp_ms = ? WHERE tenant_id = ? AND id = ?`,
+			time.Now().UTC().Add(-ago).UnixMilli(), env.tenantA.ID, id)
+		require.NoError(t, err)
+	}
+
+	// Minute 0: signed.
+	res1, err := env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "السلام عليكم", "", "agent-gap-0")
+	require.NoError(t, err)
+	require.Equal(t, "*Acme Admin:* السلام عليكم", env.sender.lastText.Message)
+
+	// Minute 29: unsigned dedup reply (signed row backdated 29m).
+	backdate(res1.MessageID, 29*time.Minute)
+	res2, err := env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "أقدر أساعدك؟", "", "agent-gap-29")
+	require.NoError(t, err)
+	require.Equal(t, "أقدر أساعدك؟", env.sender.lastText.Message)
+
+	// Minute 31: signed row is 31m old but team activity is 2m
+	// old — must stay unsigned (the blocker signed here).
+	backdate(res1.MessageID, 31*time.Minute)
+	backdate(res2.MessageID, 2*time.Minute)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "لسه معاك", "", "agent-gap-31")
+	require.NoError(t, err)
+	require.Equal(t, "لسه معاك", env.sender.lastText.Message,
+		"gap counts from last team activity (2m), not last signed message (31m)")
+
+	// Real silence: every agent row older than 30m signs again.
+	_, err = env.st.ExecForTest(context.Background(),
+		`UPDATE cached_messages SET timestamp_ms = ? WHERE tenant_id = ? AND agent_user_id > 0`,
+		time.Now().UTC().Add(-31*time.Minute).UnixMilli(), env.tenantA.ID)
+	require.NoError(t, err)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "رجعنا", "", "agent-gap-real")
+	require.NoError(t, err)
+	require.Equal(t, "*Acme Admin:* رجعنا", env.sender.lastText.Message)
+}
+
+// The skip variant of the same blocker: a skipped reply is team
+// activity for the silence clock (minute 31 stays unsigned) but
+// does not consume an owed signature slot (after a customer
+// reply, the next unskipped message still signs).
+func TestAgentNameSkipResetsSilenceButNotSlot(t *testing.T) {
+	env := newSendEnv(t)
+	setAgentPolicy(t, env, env.tenantA.ID, `{"mode":"customer","format":"prefix","allow_skip":true}`)
+	backdate := func(id string, ago time.Duration) {
+		t.Helper()
+		_, err := env.st.ExecForTest(context.Background(),
+			`UPDATE cached_messages SET timestamp_ms = ? WHERE tenant_id = ? AND id = ?`,
+			time.Now().UTC().Add(-ago).UnixMilli(), env.tenantA.ID, id)
+		require.NoError(t, err)
+	}
+
+	res1, err := env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "السلام عليكم", "", "agent-skipgap-0")
+	require.NoError(t, err)
+	require.Equal(t, "*Acme Admin:* السلام عليكم", env.sender.lastText.Message)
+
+	// Minute 29: one-message skip.
+	backdate(res1.MessageID, 29*time.Minute)
+	res2, err := env.svc.SendTextOpts(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "رسالة رسمية", "", "agent-skipgap-29", true)
+	require.NoError(t, err)
+	require.Equal(t, "رسالة رسمية", env.sender.lastText.Message)
+
+	// Minute 31: skip was team activity 2m ago — unsigned.
+	backdate(res1.MessageID, 31*time.Minute)
+	backdate(res2.MessageID, 2*time.Minute)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "متابعة", "", "agent-skipgap-31")
+	require.NoError(t, err)
+	require.Equal(t, "متابعة", env.sender.lastText.Message,
+		"skip resets the silence clock without consuming the slot")
+
+	// Customer replies; agent skips the first answer; the next
+	// unskipped message still signs (slot not consumed).
+	now := time.Now().UTC()
+	_, err = env.st.UpsertCachedMessages(context.Background(), env.tenantA.ID, []store.CachedMessage{{
+		ConnectionID: "", DeviceID: inboxDevA, ChatJID: inboxChatA1, ID: "inbound-skip-slot",
+		SenderJID: inboxChatA1, Content: "تمام", Timestamp: now.Format(time.RFC3339),
+		TimestampMs: now.Add(time.Second).UnixMilli(), IsFromMe: false,
+	}}, store.UpsertCachedOptions{})
+	require.NoError(t, err)
+	_, err = env.svc.SendTextOpts(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "رد رسمي", "", "agent-skipgap-skip", true)
+	require.NoError(t, err)
+	require.Equal(t, "رد رسمي", env.sender.lastText.Message)
+	_, err = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "العفو", "", "agent-skipgap-after")
+	require.NoError(t, err)
+	require.Equal(t, "*Acme Admin:* العفو", env.sender.lastText.Message,
+		"owed signature survives an intervening skip")
+}
+
+// 25 simultaneous first messages from the same agent sign
+// exactly once (per-chat lock), and a same-key replay after
+// them dispatches nothing.
+func TestAgentNameConcurrentFirstMessagesSignOnce(t *testing.T) {
+	env := newSendEnv(t)
+	setAgentPolicy(t, env, env.tenantA.ID, `{"mode":"customer","format":"prefix","allow_skip":true}`)
+	const n = 25
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "",
+				fmt.Sprintf("رسالة %d", i), "", fmt.Sprintf("agent-conc-%d", i))
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "send %d", i)
+	}
+	env.sender.mu.Lock()
+	texts := append([]string(nil), env.sender.texts...)
+	env.sender.mu.Unlock()
+	require.Len(t, texts, n)
+	signed := 0
+	for _, text := range texts {
+		if strings.HasPrefix(text, "*Acme Admin:* ") {
+			signed++
+		}
+	}
+	require.Equal(t, 1, signed, "exactly one of 25 concurrent first messages carries the signature")
+
+	// Replay of an existing key: no dispatch, no second signature.
+	_, err := env.svc.SendText(env.ctxA, env.userA.ID, inboxDevA, inboxChatA1, "", "رسالة 0", "", "agent-conc-0")
+	require.NoError(t, err)
+	text, _, _ := env.sender.calls()
+	require.Equal(t, n, text, "replay dispatches nothing")
 }
