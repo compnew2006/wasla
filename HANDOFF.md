@@ -2079,9 +2079,15 @@ Implementation is UI-only in Gowa-Lite (PR #59, merge 2cabd0c; no Go,
 no API contract change, GOWA untouched), pinned here by the official
 rebuild. There is no album id in MessageInfo, so grouping is inferred
 in the timeline builder (`album-grouping.ts`): consecutive
-`media_type='image'` messages, same direction + sender, ≤60s gaps,
-empty content (captioned images stand alone and break the run); any
-other timeline item breaks the run; groups start at 2 live images.
+`media_type='image'` messages, same direction + sender, ≤60s gaps;
+any other timeline item breaks the run; groups start at 2 live images.
+Captions (owner follow-up 2026-12-22, Gowa-Lite PR #60, merge
+00bdde9): a captioned image joins the album wherever it sits — first,
+middle, last, or hidden behind the "+N" counter — and every caption
+renders under the grid in message order (WhatsApp style), each
+independent; the album copy action copies all captions.
+Whitespace-only content is not a caption; a single captioned image
+stays an ordinary bubble.
 Grid: 2 = two columns, 3 = wide cell over two, 4 = 2×2, >4 = first
 three clear + fourth darkened with "+N" (N = total − 3). Cell click
 opens that image's existing preview; counter click opens a scrollable
