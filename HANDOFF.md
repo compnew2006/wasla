@@ -2061,3 +2061,56 @@ source + official pin rebuild. Blast gate untouched, still locked.
   signature/dedup remains needs-live-test (owner-approved test
   number). Re-test package prepared for the parent to route to
   instinct-sa via WakilMesh only; acceptance not claimed.
+
+## 55. Image album grouping (2026-12-22, owner order; shape A chosen)
+
+Owner compared the Arkan CRM conversation view (album 2×2, three clear
+cells + a fourth darkened "+45" cell) with the same conversation in
+Wasla (every image its own bubble) and ordered the grouping added,
+shape A (2×2 like CRM) after a JS/widget prototype. Owner's own
+correction: the CRM count is wrong there, not here — live DB evidence
+(cached_messages, read-only) for that conversation: 108 incoming
+images from one sender on 2026-12-22 14:25:18–14:25:46 Cairo, 3 of
+them revoked, 105 live, so the correct counter is +102, not +45.
+Only the shape was copied, never the number (gowa-ui has no licence;
+ideas only, D30).
+
+Implementation is UI-only in Gowa-Lite (PR #59, merge 2cabd0c; no Go,
+no API contract change, GOWA untouched), pinned here by the official
+rebuild. There is no album id in MessageInfo, so grouping is inferred
+in the timeline builder (`album-grouping.ts`): consecutive
+`media_type='image'` messages, same direction + sender, ≤60s gaps,
+empty content (captioned images stand alone and break the run); any
+other timeline item breaks the run; groups start at 2 live images.
+Grid: 2 = two columns, 3 = wide cell over two, 4 = 2×2, >4 = first
+three clear + fourth darkened with "+N" (N = total − 3). Cell click
+opens that image's existing preview; counter click opens a scrollable
+gallery of the whole album; gallery cell click closes the gallery and
+opens the preview from a lifted host (the shared Dialog traps focus,
+so nested dialogs would fight). Images behind the counter are not
+mounted/requested until the gallery opens.
+
+Revoked images inside a run are absorbed but never counted and never
+hidden: they render right after the album as ordinary bubbles with
+their deletion notices and retained content. A message carrying
+reactions/a quote/an edit stands alone and breaks the run, except as
+the last live message (album toolbar react/reply/forward/revoke/copy
+applies to the last message; its reactions/quote/edit marker and the
+agent-name/group-sender label render once with the album). Media
+batch select mode un-groups albums before the virtualizer, so
+selection is unchanged. Jump-to-message resolves a message inside an
+album to the album row.
+
+Limits: inferred grouping merges two same-sender batches sent within
+60s into one album; a batch spanning a loaded-history page boundary
+merges when older pages load and the counter updates; grouping also
+applies in search/media-only views (single timeline builder); an
+album crossing midnight shows the date separator of its last live
+message; entering select mode un-groups and lengthens rows without
+scroll re-anchoring. Verification: Gowa-Lite lint clean, build entry
+88.91 kB / 24.92 kB gzip (unchanged), npm test 1376/1376 (23 new
+grouping tests incl. the 108/3 evidence case), mock-API screenshots
+(albums 2/3/4/48-live+3-revoked, AR/EN, 390/1280, light/dark,
+gallery) in ~/workspace/wasla-album-screenshots/. No live deploy —
+that is the owner's separate decision after seeing the screenshots.
+Blast gate untouched, still locked/default-off.
