@@ -5,17 +5,39 @@ Wasla — start here / ابدأ من هنا
 2. Double-click "Wasla" (Wasla.exe on Windows).
 3. Keep the black window open. Your browser opens automatically at
    http://127.0.0.1:3000 — if it does not, open that address yourself.
-4. First time only: the black window shows a setup passcode. Type it in
-   the "Setup Passcode" field, then create the super-admin account.
+4. First time only: the black window shows a setup passcode (see below).
+   Type it in the "Setup Passcode" field, then create the super-admin
+   account.
 5. To stop Wasla: press Ctrl+C in the black window, or close it.
 
 Your data is stored next to the Wasla file (storages/ folder). Keep the
 whole folder together; moving the folder moves your data with it.
 
-If Windows SmartScreen warns about an unknown publisher, choose
-"More info" then "Run anyway". This evaluation build is not code-signed.
+First-run warnings (this evaluation build is not code-signed or
+notarized yet, and the name "Wasla" is provisional):
 
-Evaluation build — not production. The name "Wasla" is provisional.
+- Windows: if SmartScreen warns about an unknown publisher, choose
+  "More info" then "Run anyway".
+- macOS: macOS will block Wasla the first time ("Apple could not verify
+  Wasla is free of malware"). Click "Done" — NOT "Move to Trash" — then
+  open System Settings -> Privacy & Security, scroll down, and click
+  "Open Anyway" next to the Wasla message, then double-click Wasla
+  again. Or, once, in Terminal inside this folder:
+  xattr -d com.apple.quarantine Wasla
+  chmod +x Wasla
+  then double-click Wasla or run ./Wasla
+- Linux: chmod +x Wasla once, then run ./Wasla
+
+The setup passcode: on first run it is printed in the banner at the very
+top of the black window, before the startup log lines. If it scrolled
+past, scroll to the top of the window or search it (Cmd+F on macOS) for
+"Setup". If you lost it, stop Wasla (Ctrl+C) and start it again — a new
+passcode is printed; use the new one. It exists so that only the person
+who started Wasla on this computer can create the super-admin account,
+not just anyone who opens the setup page. Never share it.
+
+Evaluation build — not production. Code signing (Windows) and signing +
+notarization (macOS) are planned for later.
 
 --------------------------------
 
@@ -23,14 +45,32 @@ Evaluation build — not production. The name "Wasla" is provisional.
 ٢. اضغط مرتين على "Wasla" (أو Wasla.exe في ويندوز).
 ٣. سيب النافذة السودا مفتوحة. المتصفح هيفتح لوحده على
    http://127.0.0.1:3000 — ولو ما فتحش، افتح العنوان ده بنفسك.
-٤. أول مرة بس: النافذة السودا فيها رمز إعداد. اكتبه في خانة
+٤. أول مرة بس: النافذة السودا فيها رمز إعداد (شوف تحت). اكتبه في خانة
    "Setup Passcode" وبعدين اعمل حساب المسؤول العام.
 ٥. للإيقاف: Ctrl+C في النافذة السودا أو اقفلها.
 
 بياناتك بتتخزن جنب ملف Wasla (مجلد storages). خلي المجلد كله مع بعضه؛
 نقل المجلد بينقل بياناتك معاه.
 
-لو ويندوز حذّرك من ناشر غير معروف، اختار "More info" وبعدين
-"Run anyway". نسخة التقييم دي مش موقّعة رقميًا.
+تحذيرات أول تشغيل (نسخة التقييم دي مش موقّعة رقميًا ولا موثّقة من
+Apple لسه، واسم "Wasla" مؤقت):
 
-نسخة تقييم — مش إنتاج. اسم "Wasla" مؤقت.
+- ويندوز: لو SmartScreen حذّرك من ناشر غير معروف، اختار "More info"
+  وبعدين "Run anyway".
+- ماك: ماك هيمنع Wasla أول مرة. اضغط "Done" — مش "Move to Trash" —
+  وبعدين افتح System Settings ثم Privacy & Security وانزل لتحت
+  واضغط "Open Anyway" جنب رسالة Wasla، وارجع اضغط مرتين على Wasla.
+  أو مرة واحدة من Terminal جوه المجلد:
+  xattr -d com.apple.quarantine Wasla
+  chmod +x Wasla
+  وبعدها ضغطتين على Wasla أو شغّل ./Wasla
+- لينكس: chmod +x Wasla مرة واحدة وبعدين شغّل ./Wasla
+
+رمز الإعداد: أول تشغيل بيظهر في البانر اللي في أول النافذة السودا، قبل
+سطور التشغيل. لو مش شايفه، اطلع لفوق في النافذة أو ابحث فيها
+(Cmd+F في ماك) عن "رمز" أو "Setup". ولو ضاع، وقّف البرنامج بـCtrl+C
+وشغّله تاني هيظهر رمز جديد واستخدمه. فايدته إن اللي يعمل حساب المسؤول
+العام يكون هو نفس الشخص اللي شغّل البرنامج على الجهاز، مش أي حد فتح
+صفحة الإعداد. ما تشاركش الرمز ولا تبعته لحد.
+
+نسخة تقييم — مش إنتاج. التوقيع الرقمي والتوثيق من Apple مخططين بعدين.
