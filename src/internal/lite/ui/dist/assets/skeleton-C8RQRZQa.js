@@ -1,0 +1,1 @@
+import{W as e}from"./index-BnaAG5UY.js";import{p as t}from"./query-vendor-n2TPFM8g.js";var n=t();function r({className:t}){return(0,n.jsx)(`div`,{className:e(`skeleton-shimmer animate-pulse rounded-lg bg-muted`,t)})}export{r as t};

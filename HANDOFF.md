@@ -2120,3 +2120,55 @@ grouping tests incl. the 108/3 evidence case), mock-API screenshots
 gallery) in ~/workspace/wasla-album-screenshots/. No live deploy —
 that is the owner's separate decision after seeing the screenshots.
 Blast gate untouched, still locked/default-off.
+
+## 56. Open-ui-inspired visual polish (2026-12-23, owner order; screenshots before merge)
+
+Owner order «استخدم https://github.com/21ar/open-ui لتلميع الواجهة»,
+then chose the broader visual polish with before/after screenshots
+before merging, and approved merge + pin on 2026-12-23 after seeing
+them — explicitly without a live deploy. open-ui is a reference
+collection of real-world interactions (no licence file in its root),
+so patterns only were adapted (Telegram 0291 reaction/action row,
+Apple Messages 0316 composer picker rise); no code, images, video,
+assets or text were copied. Implementation is original, on the
+project's own tokens, preserving the current look, dark identity and
+inbox density (no redesign).
+
+UI-only in Gowa-Lite PR #61 (merge 1c2804c, 27 files): unified
+motion/elevation language in src/index.css (duration/easing tokens,
+three shadow grades light+dark, one .motion-control recipe, touch
+press feedback, clear focus-visible, soft input focus ring, unified
+card shadow, pop/rise entrances from the anchor point and bounded
+stagger for floating surfaces — transform/opacity only, nav drawer
+slide from the start side, active indicator for nav and selected chat
+row, composer lift on focus, skeleton shimmer, unified toast;
+prefers-reduced-motion also cancels stagger delays). Surfaces:
+buttons/inputs/switch/dialogs, sidebar + mobile drawer, chat
+row/tabs/filters/search, composer + emoji/canned-response pickers,
+message action/reaction bar with staggered items, album gallery,
+menus, bulk-action bar, empty/loading states, settings tabs,
+login/setup/expired cards. No entrance animation on virtualized rows
+or message bubbles (performance); no behaviour/logic/API change, no
+new i18n strings. There is no separate attachment menu in the product
+(the paperclip opens the file picker directly), so none was invented.
+Guardrail tests tests/visual-polish.test.ts (4/4).
+
+Verification: Gowa-Lite lint clean, build entry 89.02 kB / 24.98 kB
+gzip (cap 120/40; baseline 88.91/24.92), npm test 1382 pass + one
+agent-name timing failure under parallel-suite load (same file 9/9
+alone on the branch — flake unrelated to the diff). 16 before/after
+mock-API screenshot pairs (390/1280, AR RTL + EN LTR, light/dark;
+inbox, list, emoji picker, composer draft, reactions, album gallery,
+empty, loading, nav drawer) in
+~/workspace/wasla-open-ui-polish-screenshots/, visually checked, no
+layout breakage. Pinned by official rebuild from a clean clone at
+Lite@1c2804c; rebuild --check and check-lite-pin.sh OK.
+
+Limits: mock data only — no live account/gateway, and the static
+visual difference is deliberately light (green selected/nav indicator,
+softer shadows); the main value is motion, press feel and focus,
+which still need the owner's eye on a running build. Toast styling is
+CSS-only against the sonner DOM, no screenshot. D30 clean (vendored
+dist + pin spots + docs + embed.go pin comment only), Blast gate
+untouched, still locked/default-off. No live deploy — that remains
+the owner's separate decision.
