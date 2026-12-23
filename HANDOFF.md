@@ -2246,3 +2246,24 @@ Windows double-click still needs the owner's confirmation on his machine.
 v0.0.4 is an evaluation release under the provisional Wasla name; Docker
 image publishing remains unavailable (registry credentials, GHCR decision
 held for the final name) and is not claimed.
+## 59. README/START-HERE double-click guide (2026-12-23, owner order «طيب في ملف readme حدثه انه يكون شارح الكلام ده»)
+
+From the owner's real macOS trial of v0.0.4 the same day: Gatekeeper
+blocked the unsigned darwin_arm64 binary on double-click, and after
+bypassing it the server ran and opened the setup screen, but the setup
+passcode was not findable — the banner prints at the top of the window
+and startup logs scroll it away. README Quick start now carries a
+bilingual (EN + AR) double-click section: per-OS steps (Windows
+SmartScreen More info → Run anyway; macOS Done, not Move to Trash, then
+System Settings → Privacy & Security → Open Anyway, or the one-time
+`xattr -d com.apple.quarantine Wasla` + `chmod +x Wasla` Terminal route;
+Linux `chmod +x` then `./Wasla`), keep-window-open / 127.0.0.1:3000 /
+Ctrl+C / `storages/` beside the executable, and the setup passcode
+explained (banner at top of window, scroll up or Cmd+F «رمز»/Setup,
+restart prints a new one, entered in Setup Passcode, proves the person
+setting up is the person who started it on that computer, never share).
+Limits stated plainly: evaluation build, provisional name, unsigned/not
+notarized, signing/notarization planned later. `packaging/START-HERE.txt`
+carries the same summary in both languages, so it ships inside the next
+release zip; the already-published v0.0.4 assets do not change.
+Docs-only, D30-clean (no GOWA file touched).

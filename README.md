@@ -336,6 +336,90 @@ setup passcode in its window, and opens your browser at
 [http://127.0.0.1:3000](http://127.0.0.1:3000). Keep that window open;
 stop with Ctrl+C or by closing it. See `START-HERE.txt` in the zip.
 
+#### Double-click start, per OS
+
+This is an **evaluation build under the provisional name "Wasla"**, and
+it is **not code-signed or notarized yet** — Windows and macOS will warn
+about an unknown publisher/developer the first time. That warning is
+expected for now; code signing (Windows) and signing + notarization
+(macOS) are planned for later. The steps below are the one-time way past
+each warning.
+
+- **Windows:** unzip into its own folder, then double-click
+  `Wasla.exe`. If SmartScreen says Windows protected your PC / unknown
+  publisher, choose **More info**, then **Run anyway**.
+- **macOS (Apple Silicon `darwin_arm64`, Intel `darwin_amd64`):** unzip
+  into its own folder, then double-click `Wasla`. Because the build is
+  unsigned and not notarized, macOS will block it the first time
+  ("Apple could not verify Wasla is free of malware"). Click **Done** —
+  **not** "Move to Trash" — then open **System Settings → Privacy &
+  Security**, scroll down, and click **Open Anyway** next to the Wasla
+  message (enter your Mac password if asked), then double-click `Wasla`
+  again. Terminal alternative, once, from inside the folder:
+  `xattr -d com.apple.quarantine Wasla` and `chmod +x Wasla`, then
+  double-click `Wasla` or run `./Wasla`.
+- **Linux:** unzip into its own folder, then `chmod +x Wasla` once and
+  run `./Wasla` (double-clicking also works in most file managers once
+  the file is executable).
+
+Whichever OS: keep the black window open while Wasla runs, the browser
+opens at [http://127.0.0.1:3000](http://127.0.0.1:3000), stop with
+**Ctrl+C** in that window or by closing it, and your data lives in the
+`storages/` folder next to the executable — keep the folder together,
+moving it moves your data with it.
+
+#### The setup passcode — where it is and what it is for
+
+On first run, the black window prints a **setup passcode** in the banner
+at the very top of the window, before the startup log lines. Type it
+into the **Setup Passcode** field on the setup screen to create the
+super-admin account.
+
+- Can't see it? It scrolled past: scroll to the top of the black
+  window, or search it (`Cmd+F` on macOS) for `رمز` / `Setup`.
+- Lost it? Stop Wasla (Ctrl+C), start it again, and a **new** passcode
+  is printed — use the new one.
+- Why it exists: on first run, whoever opens the setup page first could
+  create the super-admin account. The passcode proves the person doing
+  the setup is the same person who started Wasla on that computer, not
+  just anyone who reached the address. Never share it or send it to
+  anyone.
+
+#### التشغيل بالضغط مرتين — شرح بالعربي
+
+دي **نسخة تقييم واسم «Wasla» مؤقت**، والملف **مش موقّع رقميًا ولا
+موثّق من Apple لسه**، فويندوز وماك هيحذّروا أول مرة من ناشر/مطوّر غير
+معروف. التحذير ده متوقع دلوقتي، والتوقيع والتوثيق مخططين بعدين. الخطوات
+دي هي طريقة تجاوز التحذير مرة واحدة:
+
+- **ويندوز:** فك الـzip في مجلد لوحده، واضغط مرتين على `Wasla.exe`.
+  لو SmartScreen حذّرك، اختار **More info** وبعدين **Run anyway**.
+- **ماك (Apple Silicon ‏`darwin_arm64`، وIntel ‏`darwin_amd64`):** فك
+  الـzip في مجلد لوحده، واضغط مرتين على `Wasla`. لأن البناء غير موقّع
+  وغير موثّق، ماك هيمنعه أول مرة. اضغط **Done** — **مش** Move to
+  Trash — وبعدين افتح **System Settings ← Privacy & Security** وانزل
+  لتحت واضغط **Open Anyway** جنب رسالة Wasla (واكتب كلمة مرور الماك لو
+  طلبها)، وارجع اضغط مرتين على `Wasla`. أو من Terminal مرة واحدة من
+  جوه المجلد: `xattr -d com.apple.quarantine Wasla` وبعدين
+  `chmod +x Wasla`، وبعدها ضغطتين أو `./Wasla`.
+- **لينكس:** فك الـzip في مجلد لوحده، واعمل `chmod +x Wasla` مرة
+  واحدة وشغّل `./Wasla`.
+
+في كل الأنظمة: سيب النافذة السودا مفتوحة طول ما البرنامج شغال،
+المتصفح بيفتح على http://127.0.0.1:3000، والإيقاف بـ**Ctrl+C** في
+النافذة أو قفلها، وبياناتك في مجلد `storages` جنب الملف — خلي المجلد
+كله مع بعضه، نقل المجلد بينقل بياناتك معاه.
+
+**رمز الإعداد:** أول تشغيل، النافذة السودا بتطبع **رمز إعداد** في
+البانر اللي في أول النافذة، قبل سطور التشغيل. اكتبه في خانة
+**Setup Passcode** في شاشة الإعداد عشان تعمل حساب المسؤول العام. لو
+مش شايفه، اطلع لفوق في النافذة أو ابحث فيها (`Cmd+F` في ماك) عن
+«رمز» أو `Setup`. ولو ضاع، وقّف البرنامج بـCtrl+C وشغّله تاني
+هيظهر **رمز جديد** واستخدمه. فايدته: أول مرة، أي حد يفتح صفحة الإعداد
+يقدر يعمل حساب المسؤول، فالرمز بيثبت إن اللي بيظبط البرنامج هو نفس
+الشخص اللي شغّله على الجهاز، مش أي حد وصل للرابط. ما تشاركش الرمز
+ولا تبعته لحد.
+
 Server/headless use is unchanged — explicit arguments pass through
 untouched, and `--no-browser` (or `WASLA_NO_BROWSER=1`) only disables
 the browser opening in double-click mode:
@@ -371,8 +455,11 @@ proxy). See [Before you expose it](#before-you-expose-it).
 **3. Open [http://localhost:3000](http://localhost:3000)** and do the
 first-run setup:
 
-1. Enter the setup passcode (the `ADMIN_PASSCODE` you started with —
-   setup is disabled without one).
+1. Enter the setup passcode (in double-click mode, the one printed in
+   the banner at the top of the black window — see
+   [The setup passcode](#the-setup-passcode--where-it-is-and-what-it-is-for)
+   above; with an explicit `rest` command, the `ADMIN_PASSCODE` you
+   started with — setup is disabled without one).
 2. Create the first **super-admin** (platform owner — it manages plans and
    tenants, and by design cannot open tenant inboxes).
 3. As super-admin, create a **plan**, then a **tenant** with its first
