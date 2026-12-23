@@ -51,12 +51,12 @@ jobs:
         run: |
           cat > /tmp/.goreleaser-linux-windows.yml << 'EOF'
           version: 2
-          project_name: whatsapp
+          project_name: wasla
 
           builds:
             - id: linux-amd64
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=gcc
@@ -65,11 +65,11 @@ jobs:
               goarch:
                 - amd64
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
               
             - id: linux-arm64
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=aarch64-linux-gnu-gcc
@@ -78,11 +78,11 @@ jobs:
               goarch:
                 - arm64
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
 
             - id: linux-armv7
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=arm-linux-gnueabihf-gcc
@@ -93,11 +93,11 @@ jobs:
               goarm:
                 - "7"
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}v{{ .Arm }}"
+              binary: "Wasla"
               
             - id: linux-386
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=i686-linux-gnu-gcc
@@ -106,11 +106,11 @@ jobs:
               goarch:
                 - "386"
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
               
             - id: windows-amd64
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=x86_64-w64-mingw32-gcc
@@ -119,11 +119,11 @@ jobs:
               goarch:
                 - amd64
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
               
             - id: windows-386
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
                 - CC=i686-w64-mingw32-gcc
@@ -132,7 +132,7 @@ jobs:
               goarch:
                 - "386"
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
 
           archives:
             - id: binaries
@@ -152,6 +152,8 @@ jobs:
                 - LICENCE.txt
                 - src: src/internal/lite/ui/LICENSE-GOWA-LITE
                   dst: LICENSE-GOWA-LITE
+                - src: packaging/START-HERE.txt
+                  dst: START-HERE.txt
 
           checksum:
             name_template: "checksums.txt"
@@ -160,7 +162,7 @@ jobs:
             draft: false
             github:
               owner: "compnew2006"
-              name: "gowa-unified"
+              name: "wasla"
           EOF
 
       - name: Run GoReleaser for Linux/Windows
@@ -195,12 +197,12 @@ jobs:
         run: |
           cat > /tmp/.goreleaser-macos.yml << 'EOF'
           version: 2
-          project_name: whatsapp
+          project_name: wasla
 
           builds:
             - id: darwin-amd64
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
               goos:
@@ -208,11 +210,11 @@ jobs:
               goarch:
                 - amd64
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
               
             - id: darwin-arm64
               dir: ./src
-              main: .
+              main: ./internal/lite/launcher
               env:
                 - CGO_ENABLED=1
               goos:
@@ -220,7 +222,7 @@ jobs:
               goarch:
                 - arm64
               ldflags: -s -w
-              binary: "{{ .Os }}-{{ .Arch }}"
+              binary: "Wasla"
 
           archives:
             - id: binaries
@@ -236,6 +238,8 @@ jobs:
                 - LICENCE.txt
                 - src: src/internal/lite/ui/LICENSE-GOWA-LITE
                   dst: LICENSE-GOWA-LITE
+                - src: packaging/START-HERE.txt
+                  dst: START-HERE.txt
 
           checksum:
             name_template: "checksums-macos.txt"
@@ -244,7 +248,7 @@ jobs:
             draft: false
             github:
               owner: "compnew2006"
-              name: "gowa-unified"
+              name: "wasla"
           EOF
 
       - name: Run GoReleaser for macOS

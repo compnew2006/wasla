@@ -2208,3 +2208,41 @@ with no runner assigned and zero steps run — Actions infrastructure,
 not a code failure. Release notes say so explicitly; re-run the failed
 job to add the darwin zips + checksums-macos.txt once a macOS runner
 is available. Until then v0.0.3 is Linux/Windows only, no Docker image.
+## 58. Double-click launcher + v0.0.4 (2026-12-23, owner order «الملفات اللي في release zip ليس ذاتي العمل انا اريده يعمل بالضغط مرتين»)
+
+Root cause, evidenced on the published v0.0.3 zips: the zip held only
+`windows-amd64.exe` + docs, and the binary with no arguments prints help
+and exits (it needs the `rest` subcommand); first-run setup also needs
+`ADMIN_PASSCODE`, data paths (`storages/`, `statics/`) are cwd-relative,
+and nothing opened a browser. Double-clicking therefore flashed a console
+and did nothing.
+
+Fix, D30-clean: a new launcher main package at
+`src/internal/lite/launcher/` (Lite-owned code only; no GOWA file touched
+except the one-line `AppVersion` release bump in `src/config/settings.go`,
+the same spot the v0.0.3 release commit changed). Release builds now build
+the launcher instead of `src/main.go`; Docker/server builds are unchanged.
+No-argument start (double-click): chdir to the executable folder so data
+sits beside the executable, `rest --host 127.0.0.1 --port 3000
+--ui-auto-update=false`, a generated `ADMIN_PASSCODE` printed in the
+console when unset, a clear AR/EN banner (URL, passcode, how to stop),
+browser auto-open once `/health` answers (`--no-browser` /
+`WASLA_NO_BROWSER=1` disables), and a busy port prints a clear message
+(already-running opens the browser) and waits for Enter. Any explicit
+subcommand/flags pass through untouched, so headless/server behaviour is
+byte-identical. Release packaging: `project_name: wasla`, binary `Wasla`
+(`Wasla.exe` on Windows), `packaging/START-HERE.txt` (AR/EN) in every zip.
+
+Verification: launcher unit tests (plan defaults, explicit-args
+passthrough, no-browser flag/env, passcode shape, port check,
+already-running/browser-open, per-OS browser command, banner); clean-folder
+trial of the built Linux binary from a different cwd with no `.env` and no
+`ADMIN_PASSCODE` (isolated net namespace because this host's port 3000 is
+a live gateway): `/health` OK, `/` 200 Arabic RTL, auth status
+setup_available + passcode_required, super-admin created with the printed
+passcode, data created beside the executable only, clean SIGINT stop,
+restart shows initialized=true. Windows binary cross-compiles; a real
+Windows double-click still needs the owner's confirmation on his machine.
+v0.0.4 is an evaluation release under the provisional Wasla name; Docker
+image publishing remains unavailable (registry credentials, GHCR decision
+held for the final name) and is not claimed.
