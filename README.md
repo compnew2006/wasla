@@ -309,36 +309,45 @@ behind the product above.
 
 ## Download
 
-Latest release: **[v0.0.2](https://github.com/compnew2006/wasla/releases/tag/v0.0.2)**
-— 8 platform zips (Windows, macOS, Linux × amd64/arm64 and more) plus
+Latest release: **[v0.0.4](https://github.com/compnew2006/wasla/releases/tag/v0.0.4)**
+— platform zips (Windows, macOS, Linux × amd64/arm64 and more) plus
 checksum files. Downloading and running the official release binaries is
 permitted **for evaluation** (see [Licence & credits](#licence--credits)).
 
 ## Quick start
 
 **1. Download and unzip** the zip for your OS from the
-[v0.0.2 release](https://github.com/compnew2006/wasla/releases/tag/v0.0.2)
-(Linux amd64 shown):
+[v0.0.4 release](https://github.com/compnew2006/wasla/releases/tag/v0.0.4)
+into its own folder (Linux amd64 shown):
 
 ```bash
-curl -LO https://github.com/compnew2006/wasla/releases/download/v0.0.2/whatsapp_0.0.2_linux_amd64.zip
-curl -LO https://github.com/compnew2006/wasla/releases/download/v0.0.2/checksums.txt
+curl -LO https://github.com/compnew2006/wasla/releases/download/v0.0.4/wasla_0.0.4_linux_amd64.zip
+curl -LO https://github.com/compnew2006/wasla/releases/download/v0.0.4/checksums.txt
 sha256sum --check --ignore-missing checksums.txt
-unzip whatsapp_0.0.2_linux_amd64.zip
+unzip wasla_0.0.4_linux_amd64.zip
 ```
 
-The binary inside each zip is named `<os>-<arch>` (`linux-amd64`,
-`darwin-arm64`, `windows-amd64.exe`, …). macOS artifacts are verified
-against `checksums-macos.txt` instead of `checksums.txt`.
+macOS artifacts are verified against `checksums-macos.txt` instead of
+`checksums.txt`.
 
-**2. Run it bound to loopback for local evaluation:**
+**2. Double-click `Wasla`** (`Wasla.exe` on Windows). It starts on
+`127.0.0.1:3000`, stores data next to the executable, prints a first-run
+setup passcode in its window, and opens your browser at
+[http://127.0.0.1:3000](http://127.0.0.1:3000). Keep that window open;
+stop with Ctrl+C or by closing it. See `START-HERE.txt` in the zip.
+
+Server/headless use is unchanged — explicit arguments pass through
+untouched, and `--no-browser` (or `WASLA_NO_BROWSER=1`) only disables
+the browser opening in double-click mode:
 
 ```bash
-ADMIN_PASSCODE=choose-a-setup-passcode ./linux-amd64 rest --host 127.0.0.1
+ADMIN_PASSCODE=choose-a-setup-passcode ./Wasla rest --host 127.0.0.1
 ```
 
-`ADMIN_PASSCODE` is **required** for first-run setup: without it setup
-is disabled (`SETUP_DISABLED`) and no super-admin can be created.
+With an explicit `rest` command, `ADMIN_PASSCODE` is **required** for
+first-run setup: without it setup is disabled (`SETUP_DISABLED`) and no
+super-admin can be created. Double-click mode generates and prints one
+when the variable is unset.
 
 The default bind is `0.0.0.0:3000`. By default only the Lite surface
 is served (inbox, `/api`, ticket `/ws`), gated by Lite session auth —
