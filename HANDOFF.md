@@ -2173,7 +2173,42 @@ dist + pin spots + docs + embed.go pin comment only), Blast gate
 untouched, still locked/default-off. No live deploy — that remains
 the owner's separate decision.
 
-## 57. Double-click launcher + v0.0.4 (2026-12-23, owner order «الملفات اللي في release zip ليس ذاتي العمل انا اريده يعمل بالضغط مرتين»)
+## 57. Evaluation release v0.0.3 (2026-12-23, owner order «create new release»)
+
+Owner order superseded the final-name hold for this release only: shipped
+under the provisional name Wasla, explicitly evaluation-only, not
+production-ready. Mechanism as v0.0.2: PR #302 bumped `AppVersion` to
+v0.0.3 (head CI 5/5, merge 86cc81c8, parent c9f1c813 = PR #301 pin),
+annotated tag `v0.0.3` on the merge commit triggered the Release
+workflow. Embedded Lite UI pin 1c2804c (open-ui polish, §56).
+
+Smoke before tagging: locally built binary from the bump commit,
+`version` prints 0.0.3, `rest` on loopback served `/` 200 (bundle
+index-BnaAG5UY.js, matching vendored dist) and `/health` 200 OK, clean
+SIGTERM stop, no pairing/real numbers.
+
+Assets: Linux amd64/arm64/armv7/386 + Windows amd64/386 zips and
+checksums.txt published by GoReleaser; downloaded linux_amd64 zip
+verified against checksums.txt (OK), zip contains binary + README.md +
+NOTICE.md + LICENCE.txt + LICENSE-GOWA-LITE, binary prints 0.0.3.
+Release notes state the limits plainly: Blast closed/default-off and
+not live-tested, agent-name isolated-retest only, album grouping is UI
+inference, AppBasePath must stay empty, no Docker image.
+
+Docker workflow failed on the tag with the known cause (run
+51312895849): all three build jobs die at "Load Docker Hub credentials
+from 1Password" — `OP_SERVICE_ACCOUNT_TOKEN` is empty and the refs
+point at the upstream GOWA-OSS vault. Same defect as v0.0.2; owner
+decision 2026-12-15 (Docker on GHCR only) still held for the final
+name. The failure does not affect the zip assets.
+
+macOS assets are missing for now: `build-macos` was cancelled three
+times (attempts 1-3 of run 51312895682), each after ~15 minutes queued
+with no runner assigned and zero steps run — Actions infrastructure,
+not a code failure. Release notes say so explicitly; re-run the failed
+job to add the darwin zips + checksums-macos.txt once a macOS runner
+is available. Until then v0.0.3 is Linux/Windows only, no Docker image.
+## 58. Double-click launcher + v0.0.4 (2026-12-23, owner order «الملفات اللي في release zip ليس ذاتي العمل انا اريده يعمل بالضغط مرتين»)
 
 Root cause, evidenced on the published v0.0.3 zips: the zip held only
 `windows-amd64.exe` + docs, and the binary with no arguments prints help
