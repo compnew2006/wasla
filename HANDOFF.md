@@ -2396,3 +2396,51 @@ D30 clean: vendored dist + pin spots + HANDOFF/PROGRESS only — no
 GOWA file touched, no backend change. Blast gate untouched, still
 locked/default-off. No live deploy, no release, no WhatsApp pairing
 — those remain the owner's separate decisions.
+
+## 63. Upstream merge v10.7.0–v10.8.0+ (2026-12-24, owner order)
+
+Owner order 2026-12-24 02:17 EET: "get new commints from
+aldinokemal/go-whatsapp-web-multidevice/commits/main/ and merge it".
+D31 wave. 15 upstream commits `7116605a` (v10.6.1, PR #251) →
+`5e18ece6`: v10.7.0 backward-compatible chat reads (#1080),
+auto-mark-read off contact statuses (#1082), opt-in send pacing
+per account (#1081), Chatwoot ordering/duplicate fixes
+(#1055/#1083), v10.8.0 release (#1084), app-state hash-mismatch
+recovery (#1054), whatsmeow/deps x3, WebSocket webhook-event
+streaming by device (#1086), private group invitations after
+failed adds (#1087), optional location name/address (#1088),
+sponsors docs, safe CLI setup + read-only diagnostics (#1094:
+`setup`/`doctor`/`docker`/`test webhook`).
+
+Merge conflicts (3, same pattern as §50/§52): `settings.go`
+(AppVersion stays Wasla `v0.0.4`, comment engine v10.8.0+
+`5e18ece6`), `src/go.mod` (upstream whatsmeow/deps taken,
+`golang.org/x/crypto` stays direct for Lite bcrypt, `go mod tidy`
+clean), `README.md` (Wasla product README kept, v10.7–v10.8 notes
+added; upstream sponsor block not adopted). Lite tree: 0 files
+changed by the merge itself. `src/cmd/rest.go` untouched upstream;
+new WS-event streaming lives in the GOWA websocket surface, still
+off by default with Lite (F-1 intact). Licence split and empty
+AppBasePath (L-21) unchanged.
+
+Classification: **no breaking flag/env/API removal found** in this
+wave. Send pacing is opt-in/default-off operator env
+(`WHATSAPP_SEND_PACING_*`, over-limit `429 SEND_PACING_LIMITED`)
+with no Lite UI; if enabled it also paces Lite sends on that
+account — enable only with limits chosen for the number.
+Chat reads/include-labels, status mark-read fix, app-state
+recovery, Chatwoot fixes arrive automatically. Group private
+invitations + location name/address are GOWA-surface extras; no
+Lite UI added (owner product decision if wanted). CLI
+setup/doctor/docker/test pass through explicit invocation only;
+double-click launcher path unchanged.
+
+No deploy/release/real numbers. Live checks owed before any
+production claim: paired-device send/receive on new whatsmeow,
+send pacing behaviour if ever enabled, app-state recovery on a
+real hash mismatch.
+CI adaptation: upstream CLI tests re-exec the test binary with a
+scrubbed env and assert empty stderr; Wasla CI's `-coverprofile`
+made the child warn `GOCOVERDIR not set`. Fixed by setting
+`GOCOVERDIR` in the lite-ci test step and forwarding it in the
+test helper's env whitelist (`src/cmd/cli_test.go`, test-only).

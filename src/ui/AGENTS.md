@@ -12,7 +12,8 @@ usecases. REST and MCP share the `rest` process and device manager.
   the device. Only text and file sends opt in via `ContextForChatwootRESTSend`.
   Browser websockets select a device with `?device_id=`.
   Only exact, nonempty slot matches receive device events. Startup injects
-  `whatsapp.NotifyDeviceEvent` for bounded notifications. Never log event
+  `whatsapp.NotifyDeviceEvent` for bounded notifications. Webhook events
+  (`WEBHOOK_EVENT`) reach a socket only when it lists them in `?events=` or `*`. Never log event
   bodies or pairing credentials. `FETCH_DEVICES` replies only to the requester.
 - Blast is REST-only under `/send/blasts`, behind device middleware. Accept one
   `recipients_csv` file and at most one matching media upload. CSV-only preview
@@ -25,6 +26,9 @@ usecases. REST and MCP share the `rest` process and device manager.
   a raw plus still represents a space. Use `%20` and `%2B` across both.
   Preserve the default list response for strict v10.2 clients. Include sender
   references only on `GET /devices?include_sender_ref=true` and device detail.
+- Keep `labels` out of REST chat lists and message `chat_info` unless
+  `include_labels=true`. Go SDK v10.6.0 rejects the extra field. The
+  `label_id` filter works independently. MCP requests labels on both reads.
 - Use the runtime `voip` status in `/app/info` for voice availability. Older
   clients still use the `voice_calls` and `call_media` booleans. Native reject
   and logs remain independent of the worker.
@@ -75,7 +79,8 @@ usecases. REST and MCP share the `rest` process and device manager.
   and `whatsapp:manage` for profile About and group membership settings.
 - Map every new tool action to an OAuth scope in `mcp/scopes.go`;
   `TestEveryToolActionHasAScope` fails for unmapped or stale actions, and an
-  unmapped action is denied to OAuth tokens.
+  unmapped action is denied to OAuth tokens. Group adds with `send_invite`
+  require both `whatsapp:manage` and `whatsapp:send`.
 - Resolve device-bound calls with `resolveDeviceContext` in `mcp/device.go`:
   explicit `device_id` overrides the device injected by `mcp/route.go` from
   `X-Device-Id`. An empty header may resolve the default/only device at the HTTP

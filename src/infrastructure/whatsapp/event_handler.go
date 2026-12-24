@@ -31,7 +31,10 @@ func handleClientEvent(ctx context.Context, instance *DeviceInstance, client *wh
 	switch evt := rawEvt.(type) {
 	case *events.DeleteForMe:
 		handleDeleteForMe(ctx, evt, chatStorageRepo, device.JID(), client)
+	case *events.AppStateSyncError:
+		scheduleAppStateRecovery(ctx, instance.ID(), client, evt, resyncAppState)
 	case *events.AppStateSyncComplete:
+		notifyAppStateRecovered(client, evt)
 		handleAppStateSyncComplete(ctx, client, evt)
 		if evt.Name == appstate.WAPatchRegular {
 			scheduleLabelSync(ctx, client, chatStorageRepo, true)
@@ -301,13 +304,7 @@ func persistDeviceSession(instance *DeviceInstance, client *whatsmeow.Client) *D
 	if repo == nil {
 		return nil
 	}
-	updated, err := repo.UpdateDeviceSession(&domainChatStorage.DeviceRecord{
-		DeviceID:    sender.ID(),
-		DisplayName: sender.DisplayName(),
-		JID:         sender.JID(),
-		ADJID:       sender.ADJID(),
-		CreatedAt:   instance.CreatedAt(),
-	})
+	updated, err := repo.UpdateDeviceSession(sender.deviceRecord())
 	if err != nil {
 		logrus.Warnf("Failed to persist device record for %s: %v", sender.ID(), err)
 		return nil
