@@ -2444,3 +2444,45 @@ scrubbed env and assert empty stderr; Wasla CI's `-coverprofile`
 made the child warn `GOCOVERDIR not set`. Fixed by setting
 `GOCOVERDIR` in the lite-ci test step and forwarding it in the
 test helper's env whitelist (`src/cmd/cli_test.go`, test-only).
+
+## 64. Upstream merge v10.9.0+ — daily check (2026-12-24, owner order)
+
+Daily upstream check (owner order 2026-12-24 02:21 Cairo: check both
+source projects daily, PR + merge, never publish). GOWA upstream had
+5 new commits `5e18ece6` (v10.8.0+, PR #309) → `e53f3a04`:
+`VALIDATION_ERROR` unification (#1096, breaking, see below), OpenAPI
+error-example fixes (#1097), `POST /send/presence` on a
+disconnected/unpaired device now returns documented
+`409 DEVICE_NOT_READY` instead of 500, v10.9.0 release prep, and a
+README GOWA Labs/sponsor block.
+
+Merge conflicts (2, same pattern as §50/§52/§63): `settings.go`
+(AppVersion stays Wasla `v0.0.4`, comment engine v10.9.0+
+`e53f3a04`), `README.md` (Wasla product README kept, v10.9 notes
+added; upstream sponsor/GOWA Labs block and its `gallery/gowa-labs.webp`
+asset not adopted). Lite tree: 0 files changed by the merge itself.
+`src/cmd/rest.go` untouched upstream; GOWA surface stays off by
+default with Lite (F-1 intact). Licence split and empty AppBasePath
+(L-21) unchanged.
+
+Classification: **one breaking change, GOWA-surface only.** Generic
+bad-request responses on the direct GOWA REST API now return code
+`VALIDATION_ERROR` instead of `BAD_REQUEST` / `INVALID_REQUEST` /
+`INVALID_GROUP_ID` (HTTP status and messages unchanged); direct API
+consumers checking the old codes must switch. Lite already returns
+`VALIDATION_ERROR` natively and no Lite Go code referenced the old
+codes (verified by grep; only the vendored axios `ERR_BAD_REQUEST`
+in the UI bundle, unrelated), so the Lite dashboard and `/api` are
+unaffected. No flag/env removal. Presence 409 fix arrives
+automatically.
+
+gowa-ui: no new commits or releases since the §61 analysis —
+latest main `2bee8122` (2026-12-19, CI deploy fix after v1.21.0
+`515a451f`), already covered; nothing built, no code/UI/text copied
+(no licence file). The three §61 owner decisions (WhatsApp labels
+sync, mute sync, Chatwoot Lite UI) remain open with their
+recommendations.
+
+No deploy/release/real numbers. Live check owed before any
+production claim: presence 409 and a validation error on a paired
+device through the direct GOWA API.

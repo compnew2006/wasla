@@ -1,7 +1,7 @@
 openapi: "3.0.0"
 info:
   title: WhatsApp API MultiDevice
-  version: "10.8.0"
+  version: "10.9.0"
   description: |
     This API is used for sending whatsapp via API.
 
@@ -98,7 +98,7 @@ paths:
                   results:
                     type: object
                     properties:
-                      version: { type: string, example: v10.8.0 }
+                      version: { type: string, example: v10.9.0 }
                       session_store: { type: string, enum: [sqlite, postgres] }
                       devices:
                         type: object
@@ -187,7 +187,7 @@ paths:
                     properties:
                       version:
                         type: string
-                        example: 'v10.8.0'
+                        example: 'v10.9.0'
                       os:
                         type: string
                         example: 'GOWA'
@@ -507,6 +507,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The server could not connect to WhatsApp to start pairing (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -632,6 +638,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          description: The device has no paired session to reconnect (DEVICE_NOT_READY). Pair it first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -742,6 +754,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: No passkey request is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -771,6 +789,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GenericResponse'
+        '409':
+          description: No passkey confirmation is pending, or the device is disconnected (DEVICE_NOT_READY).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
           description: Internal Server Error
           content:
@@ -1087,6 +1111,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1121,6 +1147,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1195,6 +1223,8 @@ paths:
                     message: device not found; create a device first from /api/devices or provide a valid X-Device-Id
                     results:
                       device_id: my-device
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1233,6 +1263,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1260,6 +1292,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1305,6 +1339,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1348,6 +1384,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1369,6 +1407,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserPrivacyResponse'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1417,6 +1457,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1451,6 +1493,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1484,6 +1528,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1519,6 +1565,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1553,6 +1601,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1586,6 +1636,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1619,6 +1671,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1652,6 +1706,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1687,6 +1743,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -1771,6 +1829,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -1862,6 +1922,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -1928,6 +1990,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2003,6 +2067,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2070,6 +2136,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2165,6 +2233,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2223,6 +2293,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2294,6 +2366,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2360,6 +2434,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2429,6 +2505,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -2476,6 +2554,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -2527,6 +2607,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3065,6 +3147,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3111,6 +3195,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3164,6 +3250,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3211,6 +3299,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3270,6 +3360,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3315,6 +3407,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3365,6 +3459,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3412,6 +3508,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3459,6 +3557,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3511,6 +3611,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3558,6 +3660,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -3622,6 +3726,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
@@ -3705,6 +3811,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4059,8 +4167,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          description: The device is disconnected or not paired (DEVICE_NOT_READY), or the call can no longer be rejected (CALL_STATE_CONFLICT).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorConflict'
         '500':
-          description: Internal Server Error (call already ended, not connected, etc.)
+          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -4305,6 +4419,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4364,6 +4480,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4412,6 +4530,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4472,6 +4592,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4510,6 +4632,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4564,6 +4688,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4627,6 +4753,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4707,6 +4835,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4759,6 +4889,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4790,6 +4922,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorNotFound'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4851,6 +4985,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorUnauthorized'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4885,6 +5021,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4933,6 +5071,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4970,6 +5110,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -4985,6 +5127,8 @@ paths:
         Set `send_invite` to send a private invitation if WhatsApp refuses an add
         and supplies a valid invitation code for that participant. The add still
         reports an error. Check `add_request` for the separate invitation outcome.
+        Invitations count toward send pacing. A refused invitation is reported in
+        `invite_error` instead of HTTP 429.
         An `Idempotency-Key` deduplicates invitations per group and recipient.
         A retry runs the add again.
       parameters:
@@ -5008,6 +5152,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5044,6 +5190,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5076,6 +5224,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5108,6 +5258,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5140,6 +5292,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5176,6 +5330,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5211,6 +5367,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5248,6 +5406,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5294,6 +5454,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5340,6 +5502,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5376,6 +5540,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5420,6 +5586,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5465,6 +5633,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5510,6 +5680,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5556,6 +5728,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5601,6 +5775,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5646,6 +5822,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5690,6 +5868,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5730,6 +5910,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5767,6 +5949,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5803,6 +5987,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5848,6 +6034,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5887,6 +6075,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5926,6 +6116,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -5971,6 +6163,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6050,6 +6244,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6107,6 +6303,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6171,6 +6369,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6204,6 +6404,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6246,6 +6448,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6278,6 +6482,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Internal Server Error
           content:
@@ -6327,6 +6533,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
         '500':
           description: Message lookup or media download failed
           content:
@@ -6689,7 +6897,7 @@ paths:
                   results:
                     $ref: '#/components/schemas/ChatwootDeviceConfig'
         '400':
-          description: Invalid request (INVALID_REQUEST), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
+          description: Invalid request (VALIDATION_ERROR), rejected URL (INVALID_CHATWOOT_URL), or an `auto_create` refusal (WEBHOOK_URL_REQUIRED, CHATWOOT_UNAUTHORIZED)
           content:
             application/json:
               schema:
@@ -6785,10 +6993,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/SendConflict'
         '429':
           $ref: '#/components/responses/SendLimited'
         '500':
-          description: Device, media upload, or WhatsApp send failure
+          description: Media upload or WhatsApp send failure
           content:
             application/json:
               schema:
@@ -6796,6 +7006,20 @@ paths:
 
 components:
   responses:
+    DeviceNotReady:
+      description: The selected device is not ready for this request, usually because it is disconnected or not paired (DEVICE_NOT_READY).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorConflict'
+    SendConflict:
+      description: |
+        DEVICE_NOT_READY if the selected device is disconnected or not paired.
+        IDEMPOTENCY_KEY_REUSED if the key was already used for a different recipient.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorConflict'
     BlastUpdated:
       description: Updated Blast summary
       content:
@@ -8350,7 +8574,7 @@ components:
           description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: you are not loggin
+          example: device manager not initialized
           description: 'Detail error message'
         results:
           type: object
@@ -8361,16 +8585,27 @@ components:
       properties:
         code:
           type: string
-          example: 400
-          description: 'HTTP Status Code'
+          example: VALIDATION_ERROR
+          description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: field cannot be blank
+          example: 'phone: cannot be blank.'
           description: 'Detail error message'
         results:
           type: object
           example: null
           description: 'additional data'
+    ErrorConflict:
+      type: object
+      properties:
+        code:
+          type: string
+          example: DEVICE_NOT_READY
+          description: 'SYSTEM_CODE_ERROR'
+        message:
+          type: string
+          example: WhatsApp is disconnected, please reconnect
+          description: 'Detail error message'
     ErrorUnauthorized:
       type: object
       properties:
@@ -8423,11 +8658,11 @@ components:
       properties:
         code:
           type: string
-          example: 404
-          description: 'HTTP Status Code'
+          example: NOT_FOUND
+          description: 'SYSTEM_CODE_ERROR'
         message:
           type: string
-          example: Chat not found
+          example: device not found
           description: 'Detail error message'
         results:
           type: object
