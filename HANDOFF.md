@@ -2320,7 +2320,62 @@ door. Forward keeps its pre-existing no-R15-target-verify behavior:
 with chats:create a forward into a new chat proceeds as before.
 D30-clean: Lite-only files (`src/internal/lite/*`) + this ledger.
 
-## 61. Lite UI pin be30de3 — chats:create dialog (2026-12-24, owner order)
+## 61. gowa-ui v1.21.0 analysis — nothing new to build without owner decisions (2026-12-24, owner order)
+
+Owner order 2026-12-24 02:19 Cairo: study gowa-ui v1.21.0
+(https://github.com/aldinokemal/gowa-ui/releases/tag/v1.21.0),
+learn what is inside and build the equivalent here — clarified
+"don't mearg it": do not merge gowa-ui or its code. gowa-ui has
+no licence file (verified 2026-12-19), so behaviour/ideas only,
+never code/UI/text/assets. D30 unchanged.
+
+v1.21.0 (published 2026-12-19) is 5 commits since v1.20.0 —
+4 feature/fix PRs plus the release chore:
+
+1. **WhatsApp labels management + filter (gowa-ui #49)** — create/
+   rename/recolor/delete account labels, assign/remove per chat,
+   badges in the list, label filter combined with search, gated
+   on the server advertising label support. **Our state: absent
+   as WhatsApp labels, deliberately.** Lite chat-lists already
+   give create/assign/filter per user/tenant with isolation;
+   WhatsApp labels are per-account and shared by every agent on
+   the device, breaking that isolation. §52 recommendation stands:
+   keep lists, defer labels. Owner decision if he wants
+   account-shared labels anyway (needs permission design: who may
+   create/delete a label that affects every chat on the account).
+2. **Chatwoot inbox auto-create from the device dialog
+   (gowa-ui #46)** — optional auto-create/reuse of the Chatwoot
+   inbox instead of typing an inbox ID, capability-gated.
+   **Our state: absent in Lite UI, deliberately.** Chatwoot is
+   operator-surface only (F-1: sync/config routes 404 unless
+   `LITE_GOWA_SURFACE=operator`; webhook stays mounted);
+   auto-create backend arrived upstream in v10.5 (§50,
+   document-only). Building a Lite dialog means adopting Chatwoot
+   as a Lite product surface — owner decision, recommendation:
+   only if a customer actually runs Chatwoot.
+3. **Mute/unmute conversation notifications (gowa-ui #50)** —
+   8h / 1 week / indefinite / unmute, written to WhatsApp
+   app-state for the whole account. **Our state: already have
+   the local equivalent.** Lite mute is a per-user dashboard
+   preference with the same durations (chat-row menu →
+   `/api/unified/chats/:deviceId/:jid/mute`, `setUserChatMute`);
+   one agent muting does not silence the phone for everyone.
+   §52 recommendation stands: keep local, no sync. Owner
+   decision if he wants account-level mute sync (any agent could
+   silence the branch phone).
+4. **Label IDs requested on chat lists/message pages
+   (gowa-ui #51)** — fix so label badges/selection are accurate.
+   **Our state: not applicable** — no WhatsApp labels surface
+   (item 1); nothing to request.
+
+Conclusion: every v1.21 item is either already covered locally
+(mute, lists) or an explicitly deferred owner decision from
+§50/§52 (labels sync, mute sync, Chatwoot UI). Nothing was
+built in this wave; building any of the three would reverse a
+standing owner-gated decision, so they return to the owner with
+the recommendations above. No code, UI, text or assets copied;
+no deploy/release/real numbers.
+## 62. Lite UI pin be30de3 — chats:create dialog (2026-12-24, owner order)
 
 Owner approved 2026-12-24 01:43 Cairo implementing in both repos and
 merging after green CI — explicitly no live deploy and no release.
@@ -2342,7 +2397,7 @@ GOWA file touched, no backend change. Blast gate untouched, still
 locked/default-off. No live deploy, no release, no WhatsApp pairing
 — those remain the owner's separate decisions.
 
-## 62. Upstream merge v10.7.0–v10.8.0+ (2026-12-24, owner order)
+## 63. Upstream merge v10.7.0–v10.8.0+ (2026-12-24, owner order)
 
 Owner order 2026-12-24 02:17 EET: "get new commints from
 aldinokemal/go-whatsapp-web-multidevice/commits/main/ and merge it".
