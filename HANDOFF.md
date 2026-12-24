@@ -2375,3 +2375,24 @@ built in this wave; building any of the three would reverse a
 standing owner-gated decision, so they return to the owner with
 the recommendations above. No code, UI, text or assets copied;
 no deploy/release/real numbers.
+## 61. Lite UI pin be30de3 — chats:create dialog (2026-12-24, owner order)
+
+Owner approved 2026-12-24 01:43 Cairo implementing in both repos and
+merging after green CI — explicitly no live deploy and no release.
+This pins the embedded Lite UI to Gowa-Lite PR #63 (merge be30de3,
+"feat(rbac): split chats:create permission for starting new chats"),
+the UI half of §60: the new-chat entry point and the roles catalog
+now key off `chats:create`, matching the backend permission merged
+in Wasla PR #306 (708d9b79).
+
+Pinned by the official scripts/rebuild-lite-ui.sh from a clean clone
+at Lite@be30de3; rebuild --check and check-lite-pin.sh OK. Embedded
+bundle index-BkEvIUZT.js; `chats:create` present in the vendored
+dist (chats, roles and i18n chunks). Pin spots updated together:
+rebuild script, lite-ci.yml ref, NOTICE.md, README.md, inventory.md
+and the embed.go pin comment.
+
+D30 clean: vendored dist + pin spots + HANDOFF/PROGRESS only — no
+GOWA file touched, no backend change. Blast gate untouched, still
+locked/default-off. No live deploy, no release, no WhatsApp pairing
+— those remain the owner's separate decisions.
