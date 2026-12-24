@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.6.1+labels/mute (7116605a)
+	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.8.0+ (5e18ece6)
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false

@@ -253,12 +253,19 @@ type sendStore interface {
 	messageLookup
 	domainChatStorage.SentMessageStore
 	domainChatStorage.MediaUpdater
+	domainChatStorage.SendPacingStore
 }
+
+// A pacing lookup failed before dispatch. Keep the original API error text.
+type pacingReadError struct{ error }
+
+func (e pacingReadError) Unwrap() error { return e.error }
 
 type serviceSend struct {
 	chatStorageRepo sendStore
 	pending         sync.WaitGroup
 	webhookSlots    chan struct{}
+	pacing          *whatsapp.SendPacing
 
 	validateRecipient func(*whatsmeow.Client, string) (types.JID, error)
 	sendMessage       func(*whatsmeow.Client, context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
@@ -274,6 +281,7 @@ func NewSendService(chatStorageRepo sendStore) *serviceSend {
 	service := &serviceSend{
 		sendMessage:     (*whatsmeow.Client).SendMessage,
 		chatStorageRepo: chatStorageRepo,
+		pacing:          whatsapp.Pacing,
 	}
 	if config.WhatsappWebhookIncludeOutgoing {
 		// Match the incoming pool's capacity without taking slots from device events.
@@ -329,7 +337,7 @@ func (service *serviceSend) wrapSendMessage(ctx context.Context, client *whatsme
 	return service.sendAndStore(ctx, client, recipient, msg, content, nil, extra...)
 }
 
-func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.Client, recipient types.JID, msg *waE2E.Message, content string, file []byte, extra ...whatsmeow.SendRequestExtra) (ts whatsmeow.SendResponse, err error) {
 	sender := sentMessageDevice(ctx, client)
 	releaseSender, ok := sender.BeginSend()
 	if !ok {
@@ -356,6 +364,20 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 		if !reserved {
 			return whatsmeow.SendResponse{}, errBlastDuplicate
 		}
+	}
+	// Bound pre-dispatch waits by the invite lifetime, but let an in-flight
+	// send wait for its acknowledgement under the original request deadline.
+	dispatchCtx := ctx
+	invite := msg.GetGroupInviteMessage()
+	if invite != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, time.Unix(invite.GetInviteExpiration(), 0), whatsapp.ErrSendExpired)
+		defer cancel()
+		defer func() {
+			if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == whatsapp.ErrSendExpired {
+				err = whatsapp.ErrSendExpired
+			}
+		}()
 	}
 	// An Idempotency-Key pins the message id; a repeat returns the first send.
 	ctx, prior, finish, err := beginIdempotentSend(ctx, service.chatStorageRepo, sender.JID(), recipient)
@@ -407,10 +429,30 @@ func (service *serviceSend) sendAndStore(ctx context.Context, client *whatsmeow.
 	if err := ctx.Err(); err != nil {
 		return whatsmeow.SendResponse{}, err
 	}
+	// Last step before dispatch, so a replay or a local failure costs no allowance.
+	hold, err := service.pacing.Reserve(ctx, service.chatStorageRepo, sender, recipient)
+	if err != nil {
+		if _, limited := errors.AsType[pkgError.SendPacingError](err); limited {
+			return whatsmeow.SendResponse{}, err
+		}
+		if attempt != nil {
+			logrus.WithError(err).WithField("blast_id", attempt.id).Warn("failed to read the send allowance of a blast recipient")
+			return whatsmeow.SendResponse{}, errBlastReservation
+		}
+		return whatsmeow.SendResponse{}, pacingReadError{err}
+	}
+	if invite != nil {
+		if time.Now().Unix() >= invite.GetInviteExpiration() {
+			hold.Finish(whatsmeow.SendResponse{}, whatsapp.ErrSendExpired)
+			return whatsmeow.SendResponse{}, whatsapp.ErrSendExpired
+		}
+		ctx = whatsapp.ContextWithSendMessageID(dispatchCtx, whatsapp.SendMessageIDFromContext(ctx))
+	}
 	if attempt != nil {
 		attempt.dispatched = true
 	}
-	ts, err := service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	ts, err = service.sendMessage(client, ctx, recipient, msg, sendRequestExtras(ctx, extra...)...)
+	hold.Finish(ts, err)
 	if err != nil {
 		// In the pinned whatsmeow SendMessage, a phone-to-LID lookup wraps
 		// its error after setting ID, before setting Chat/Sender or writing a
@@ -1418,10 +1460,21 @@ func (service *serviceSend) SendLocation(ctx context.Context, request domainSend
 			DegreesLongitude: proto.Float64(utils.StrToFloat64(request.Longitude)),
 		},
 	}
+	if request.Name != "" {
+		msg.LocationMessage.Name = proto.String(request.Name)
+	}
+	if request.Address != "" {
+		msg.LocationMessage.Address = proto.String(request.Address)
+	}
 
 	msg.LocationMessage.ContextInfo = service.sendContext(ctx, dataWaRecipient, request.BaseRequest, nil)
 
-	content := "📍 " + request.Latitude + ", " + request.Longitude
+	content := utils.SentLocationPrefix + request.Latitude + ", " + request.Longitude
+	for _, detail := range []string{request.Name, request.Address} {
+		if text := strings.TrimSpace(detail); text != "" {
+			content += " — " + text
+		}
+	}
 
 	// Send WhatsApp Message Proto
 	ts, err := service.wrapSendMessage(ctx, client, dataWaRecipient, msg, content)

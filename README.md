@@ -852,6 +852,28 @@ where noted:
     in `/app/info`, channel-post edit media/stanza fixes, and CI
     token hardening arrive with the engine; Chatwoot stays
     operator-only under `LITE_GOWA_SURFACE=operator`.
+- Upstream v10.7.0–v10.8.0 plus post-release commits (merged
+  2026-12-24, upstream `5e18ece6`): no breaking flag/env/API
+  removal found in this wave.
+  - **Send pacing** is opt-in per paired account
+    (`WHATSAPP_SEND_PACING_ENABLED`, default off; daily and
+    new-conversation limits, over-limit sends get
+    `429 SEND_PACING_LIMITED`). It is an operator setting with no
+    Lite UI; if enabled it also paces Lite sends on that account,
+    so enable it only with limits chosen for the number.
+  - Backward-compatible chat reads with optional label inclusion,
+    auto-mark-read no longer touching contact statuses, app-state
+    hash-mismatch recovery, Chatwoot ordering/duplicate fixes,
+    private group invitations after failed adds, and optional
+    location name/address on location sends arrive with the
+    engine. Group/location extras are GOWA-surface features; no
+    Lite UI is added by this merge.
+  - **WebSocket webhook-event streaming** by device
+    (`ws_events`) is a GOWA operator-surface capability, still
+    off by default with Lite (`LITE_GOWA_SURFACE`).
+  - New operator CLI commands (`setup`, `doctor`, `docker`,
+    `test webhook`) pass through explicit invocation only; the
+    double-click launcher path is unchanged.
 
 ## Data and backups
 
