@@ -194,7 +194,7 @@ func TestUserServicePrivilegeEscalation(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrPrivilegeEscalation)
 
 	// ... and creating an agent is NOT fine either: the agent role's
-	// 11 keys are not a subset of the caller's two (Lite
+	// 12 keys are not a subset of the caller's two (Lite
 	// auth-users-handlers.ts:148-154 — fix round 1, C1).
 	_, err = users.CreateUser(tctx, limitedSU, service.UserCreateInput{
 		Username: "no-agent", DisplayName: "No", Password: "password123",
@@ -288,12 +288,12 @@ func TestUserServiceDeviceAccessGrants(t *testing.T) {
 	require.Equal(t, []string{"::dev-2", "conn-1::dev-1"}, created.AllowedDevicePairs)
 
 	// A caller without accounts:assign cannot grant device access.
-	// The role holds the agent's 11 keys + users:write, so it passes
+	// The role holds the agent's 12 keys + users:write, so it passes
 	// the C1 subset check for the default agent role and the failure
 	// below is the device-grant rule itself, not role assignment.
 	limited, err := roles.CreateRole(tctx, adminSU, service.RoleInput{
 		Name: "No Assign", Permissions: []string{
-			"chats:read", "chats:write", "chats:revoke_own", "chats:assign", "chats:close",
+			"chats:read", "chats:write", "chats:create", "chats:revoke_own", "chats:assign", "chats:close",
 			"notes:read", "notes:write",
 			"schedules:read", "schedules:write", "schedules:manage",
 			"accounts:read", "users:write"},
@@ -318,11 +318,11 @@ func TestUserServiceDeviceGrantEmptyAndClear(t *testing.T) {
 	users := service.NewUserService(st, service.NewTenantService(st))
 	roles := service.NewRoleService(st)
 
-	// User-manager role: the agent's 11 keys + users:write +
+	// User-manager role: the agent's 12 keys + users:write +
 	// accounts:assign, so it may assign the default agent role and
 	// manage device grants — but it is NOT admin-equivalent.
 	managerKeys := []string{
-		"chats:read", "chats:write", "chats:revoke_own", "chats:assign", "chats:close",
+		"chats:read", "chats:write", "chats:create", "chats:revoke_own", "chats:assign", "chats:close",
 		"notes:read", "notes:write",
 		"schedules:read", "schedules:write", "schedules:manage",
 		"accounts:read", "users:write", "accounts:assign"}

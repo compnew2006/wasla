@@ -15,6 +15,9 @@ import (
 // shared authed group); tenancy is enforced in the service.
 // Permission gates (PR9) apply per the inventory: send / send-media /
 // reaction / forward are chats:write, revoke is any-permission
+// chats:create (migration 030) is conditional — it binds only the
+// first send to a never-contacted chat — so it cannot be a route
+// gate; the service enforces it (403 CHATS_CREATE_FORBIDDEN).
 // chats:revoke | chats:revoke_own (the ownership proof inside the
 // service still applies to revoke_own callers — C2), history is
 // any-permission chats:read | groups:read.

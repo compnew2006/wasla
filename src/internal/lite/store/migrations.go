@@ -91,7 +91,8 @@ import (
 //     Go: same, INTEGER timestamps. Seeded with Lite's three system
 //     roles from server/rbac.ts SYSTEM_ROLE_DEFINITIONS: admin (all 31
 //     permission keys — Lite has 31 keys in total, not 32; the "32"
-//     figure in the plan/brief is a miscount, the seed is Lite-exact),
+//     figure in the plan/brief is a miscount, the seed is Lite-exact;
+//     migration 030 later adds chats:create as the 32nd key),
 //   - role_permissions: Lite (role_id INTEGER FK roles ON DELETE
 //     CASCADE, permission_key TEXT, PK (role_id, permission_key)).
 //     Go: identical.
@@ -1646,6 +1647,26 @@ SELECT 1;
 SELECT 1;
 `,
 		apply: addAgentNameAttribution,
+	},
+	{
+		version: 30,
+		name:    "030_chats_create_permission",
+		sql: `
+-- chats:create (owner order 2026-12-24): starting a conversation
+-- with a chat the tenant has never talked to is its own permission,
+-- separate from chats:write (replies in existing chats). Backward
+-- compatibility: every existing role that can already send
+-- (chats:write) — the seeded admin/manager/agent system roles and
+-- any custom role — is granted chats:create once, here, so nobody
+-- loses a capability they had yesterday. The grant is one-time by
+-- construction (this migration runs once and is stamped): removing
+-- chats:create from a role afterwards is a deliberate owner/admin
+-- decision and is never re-granted on reopen/upgrade. Roles without
+-- chats:write gain nothing.
+INSERT OR IGNORE INTO role_permissions (role_id, permission_key)
+SELECT role_id, 'chats:create' FROM role_permissions
+WHERE permission_key = 'chats:write';
+`,
 	},
 }
 

@@ -65,7 +65,7 @@ func (s *SendService) SendLinkOpts(ctx context.Context, caller *store.SessionUse
 	if preview.ThumbnailURL != "" && !validHTTPURL(preview.ThumbnailURL) {
 		return SendResult{}, &ValidationError{Msg: "preview_thumbnail_url must be an http(s) URL"}
 	}
-	tenantID, target, err := s.resolveSendTarget(ctx, deviceID, chatJID, connectionID)
+	tenantID, target, err := s.resolveSendTargetUser(ctx, deviceID, chatJID, connectionID)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -74,6 +74,12 @@ func (s *SendService) SendLinkOpts(ctx context.Context, caller *store.SessionUse
 	}
 	if caller == nil || caller.User == nil {
 		return SendResult{}, &ValidationError{Msg: "caller is required"}
+	}
+	if err := s.assertChatCreateAllowed(ctx, caller.User.ID, tenantID, target, chatJID); err != nil {
+		return SendResult{}, err
+	}
+	if err := s.verifyEmbeddedSendTarget(ctx, target, chatJID); err != nil {
+		return SendResult{}, err
 	}
 	key := normalizeIdempotencyKey(idempotencyKey)
 	hashParts := []string{link, caption, preview.Title, preview.Description, preview.ThumbnailURL}

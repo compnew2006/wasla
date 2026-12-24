@@ -18,6 +18,10 @@ import (
 // server/rbac.ts @ 0814ff8):
 //   - 10 resources, 31 permission keys (PERMISSION_GROUPS →
 //     ALL_PERMISSION_KEYS). A permission is "resource:action".
+//     chats:create (migration 030, owner order 2026-12-24) is the
+//     32nd key and the first Go-side addition: starting a
+//     conversation with a never-contacted chat, separate from
+//     chats:write (replies in existing chats).
 //   - requirePermission(resource, action): the caller must hold that
 //     one key; requireAnyPermission(keys): the caller must hold any
 //     listed key. Both answer 401 without a session, 403 FORBIDDEN
@@ -27,7 +31,8 @@ import (
 //     checks the caller's role's permission set (role_permissions
 //     rows, resolved at session validation in store.resolveRole),
 //     never a hardcoded role-name list. The seeded admin role holds
-//     all 31 keys in the DB, so the outcome for admins is identical.
+//     all 32 keys in the DB (31 seeded + chats:create granted by
+//     migration 030), so the outcome for admins is identical.
 //   - R20: the platform super-admin does NOT bypass RequirePermission
 //     on tenant routes — it is denied AT THE GATE (403). Its session
 //     carries all keys (PR3), but passing the gate on those merits
@@ -113,7 +118,7 @@ func HasAnyPermission(su *store.SessionUser, keys ...string) bool {
 }
 
 // holdsAllPermissions reports whether a permission set is exactly
-// Lite's ALL_PERMISSION_KEYS (31). This is the R21 set-based form of
+// ALL_PERMISSION_KEYS (32, incl. chats:create). This is the R21 set-based form of
 // Lite's "is admin" test: no role names are consulted — a role (or a
 // session user) holding every key is admin-equivalent, whatever its
 // slug is.
@@ -147,7 +152,7 @@ func RequirePermission(resource, action string) fiber.Handler {
 			})
 		}
 		// R20 (fix round 1, I1): the platform super-admin is denied
-		// at the gate — its session carries all 31 keys, but passing
+		// at the gate — its session carries all 32 keys, but passing
 		// the gate on those merits would be implicit tenant
 		// permission. Its authority is /api/admin only.
 		if su.IsSuperAdmin || isBlastPermissionKey(key) || !HasPermission(su, key) {
@@ -209,6 +214,7 @@ var permissionGroups = []PermissionGroup{
 	{Resource: "chats", Permissions: []PermissionDefinition{
 		{Key: "chats:read", Resource: "chats", Action: "read"},
 		{Key: "chats:write", Resource: "chats", Action: "write"},
+		{Key: "chats:create", Resource: "chats", Action: "create"},
 		{Key: "chats:revoke", Resource: "chats", Action: "revoke"},
 		{Key: "chats:revoke_own", Resource: "chats", Action: "revoke_own"},
 		{Key: "chats:view_all", Resource: "chats", Action: "view_all"},

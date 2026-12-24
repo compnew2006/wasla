@@ -39,7 +39,7 @@ func TestRoleRoutesCRUD(t *testing.T) {
 	require.Equal(t, "admin", adminRow["slug"])
 	require.True(t, adminRow["is_system"].(bool))
 	perms, _ := adminRow["permissions"].([]any)
-	require.Len(t, perms, 31)
+	require.Len(t, perms, 32)
 
 	// POST /api/roles: manager → 403 (no roles:write); admin → 201.
 	status, body, _ = doReq(t, app, "POST", "/api/roles",

@@ -271,7 +271,10 @@ var routeGateTable = []RouteGate{
 	{Method: "PATCH", Pattern: "/api/unified/chats/:deviceId/:jid/schedules/:id", Kind: GatePermission, Keys: []string{"schedules:manage"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/schedules/:id/:action", Kind: GatePermission, Keys: []string{"schedules:manage"}},
 
-	// send.go
+	// send.go (chats:create, migration 030, is conditional on the
+	// chat never having been contacted, so it is enforced in the
+	// service — 403 CHATS_CREATE_FORBIDDEN — not as a route gate;
+	// chats:write stays the route key for every send surface.)
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send-link", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send-media", Kind: GatePermission, Keys: []string{"chats:write"}},

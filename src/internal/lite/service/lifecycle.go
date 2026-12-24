@@ -335,7 +335,7 @@ func isIndividualChat(chatJID string) bool {
 // hasSupervisorView is Lite's hasSupervisorView
 // (chat-lifecycle-shared.ts:36): isAdminSubject (role admin, Lite
 // rbac.ts:291) or chats:view_all (R21: a holder of chats:view_all,
-// or of all 31 permission keys — a real tenant admin holds the
+// or of all 32 permission keys — a real tenant admin holds the
 // seeded admin set from migration 002, so this is true for every
 // real admin). The role half is the schedules service's
 // isScheduleSupervisor (matching canManage) — so a tenant admin is
@@ -345,7 +345,7 @@ func isIndividualChat(chatJID string) bool {
 // explicitly.
 func hasSupervisorView(user *store.SessionUser) bool {
 	// F-14 default-deny: the platform super-admin is never a tenant
-	// supervisor, even though its session carries all 31 keys.
+	// supervisor, even though its session carries all 32 keys.
 	if user == nil || user.IsSuperAdmin {
 		return false
 	}

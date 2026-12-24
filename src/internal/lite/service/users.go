@@ -383,7 +383,7 @@ func (s *UserService) resolveRoleForUser(ctx context.Context, caller *store.Sess
 // non-admin caller is refused when the target role is the admin role
 // OR holds any key the caller lacks. The admin-equivalence refusal
 // is the special case of the subset rule (the admin role holds all
-// 31 keys — R21 set form). The subset rule (not admin-equivalence
+// 32 keys — R21 set form). The subset rule (not admin-equivalence
 // alone) is what stops a 2-key caller minting a manager (fix round
 // 1, C1). Custom roles are tenant-scoped: a role owned by another
 // tenant does not resolve here at all (store.ErrNotFound — the same
@@ -412,7 +412,7 @@ func (s *UserService) assertMayAssignRole(ctx context.Context, caller *store.Ses
 }
 
 // assertMayModifyTarget refuses when the caller would modify or delete
-// an admin-equivalent user (holding all 31 keys) without holding all
+// an admin-equivalent user (holding all 32 keys) without holding all
 // keys itself — the R21 set-based form of Lite's "non-admin cannot
 // modify or delete an admin user".
 func (s *UserService) assertMayModifyTarget(ctx context.Context, caller *store.SessionUser, target *store.User) error {
@@ -457,7 +457,7 @@ func (s *UserService) targetPermissions(ctx context.Context, target *store.User)
 // or nonexistent id is a ValidationError (400) for every caller,
 // admin-equivalent included — a stored stale grant would silently
 // become live access if that id were later created inside the
-// tenant. An admin-equivalent caller (all 31 keys) may otherwise
+// tenant. An admin-equivalent caller (all 32 keys) may otherwise
 // grant any of the tenant's ids, bare included. Otherwise (Lite
 // assertUserDeviceAccess / nonAdminDeviceGrantError,
 // auth-users-handlers.ts:51-71, 140-173, 274-296):

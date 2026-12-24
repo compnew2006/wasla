@@ -420,12 +420,30 @@ func (s *SendService) sendText(ctx context.Context, userID int64, deviceID, chat
 	if message == "" {
 		return SendResult{}, &ValidationError{Msg: "message is required"}
 	}
-	tenantID, target, err := s.resolveSendTargetMode(ctx, deviceID, chatJID, connectionID, opts.allowNewChat, opts.exactPair)
+	// Interactive user sends resolve without the embedded chat
+	// verification, then grant → chats:create → R15 verify (see
+	// resolveSendTargetUser). System/away/Blast sends keep the
+	// original resolve (Blast allowNewChat, away/system R15) and are
+	// exempt from chats:create: no acting tenant user (chats_create.go).
+	var tenantID string
+	var target *ResolvedDevice
+	var err error
+	if enforcePolicy {
+		tenantID, target, err = s.resolveSendTargetUser(ctx, deviceID, chatJID, connectionID)
+	} else {
+		tenantID, target, err = s.resolveSendTargetMode(ctx, deviceID, chatJID, connectionID, opts.allowNewChat, opts.exactPair, false)
+	}
 	if err != nil {
 		return SendResult{}, err
 	}
 	if enforcePolicy {
 		if err := s.assertSendGrant(ctx, userID, target); err != nil {
+			return SendResult{}, err
+		}
+		if err := s.assertChatCreateAllowed(ctx, userID, tenantID, target, chatJID); err != nil {
+			return SendResult{}, err
+		}
+		if err := s.verifyEmbeddedSendTarget(ctx, target, chatJID); err != nil {
 			return SendResult{}, err
 		}
 	}
@@ -573,11 +591,17 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 	if len(upload.Caption) > MaxCaptionLength {
 		return SendResult{}, &ValidationError{Msg: "caption exceeds 4096 characters"}
 	}
-	tenantID, target, err := s.resolveSendTarget(ctx, deviceID, chatJID, connectionID)
+	tenantID, target, err := s.resolveSendTargetUser(ctx, deviceID, chatJID, connectionID)
 	if err != nil {
 		return SendResult{}, err
 	}
 	if err := s.assertSendGrant(ctx, userID, target); err != nil {
+		return SendResult{}, err
+	}
+	if err := s.assertChatCreateAllowed(ctx, userID, tenantID, target, chatJID); err != nil {
+		return SendResult{}, err
+	}
+	if err := s.verifyEmbeddedSendTarget(ctx, target, chatJID); err != nil {
 		return SendResult{}, err
 	}
 	// Claim BEFORE the storage-quota check: a replay (or an
@@ -993,6 +1017,13 @@ func (s *SendService) ForwardMessage(ctx context.Context, userID int64, srcDevic
 	if err := s.assertSendGrant(ctx, userID, target); err != nil {
 		return SendResult{}, err
 	}
+	// chats:create binds the TARGET chat: forwarding into a
+	// never-contacted chat starts that conversation. No R15 verify
+	// is added on the target (forward never had one): with
+	// chats:create the forward proceeds exactly as before.
+	if err := s.assertChatCreateAllowed(ctx, userID, tenantID, target, targetChatJID); err != nil {
+		return SendResult{}, err
+	}
 	// Access check (no state change) on both ends BEFORE claim:
 	// a destination rejection must not reopen/reassign source.
 	if err := s.checkSendPolicy(ctx, userID, srcDeviceID, srcChatJID, srcConnectionID); err != nil {
@@ -1190,10 +1221,35 @@ func (s *SendService) resolveSendTarget(ctx context.Context, deviceID, chatJID, 
 // expired-tenant full stop, the unsuitable-chat refusal and
 // tenant-scoped device resolution run identically either way.
 func (s *SendService) resolveSendTargetOpts(ctx context.Context, deviceID, chatJID, connectionID string, allowNewChat bool) (string, *ResolvedDevice, error) {
-	return s.resolveSendTargetMode(ctx, deviceID, chatJID, connectionID, allowNewChat, false)
+	return s.resolveSendTargetMode(ctx, deviceID, chatJID, connectionID, allowNewChat, false, false)
 }
 
-func (s *SendService) resolveSendTargetMode(ctx context.Context, deviceID, chatJID, connectionID string, allowNewChat, exactPair bool) (string, *ResolvedDevice, error) {
+// resolveSendTargetUser is resolveSendTarget for interactive user
+// sends that can start a conversation (text/media/link/poll): it
+// skips ONLY the embedded existing-chat verification here so the
+// caller can run, in order, the device grant, the chats:create gate
+// (403 for a never-contacted chat without the permission — the one
+// additional embedded refusal), and then the same R15 embedded
+// verification itself (404 exactly as before when the user holds
+// chats:create but the embedded chat does not exist). Tenancy,
+// expiry, unsuitable-chat and device resolution are unchanged.
+func (s *SendService) resolveSendTargetUser(ctx context.Context, deviceID, chatJID, connectionID string) (string, *ResolvedDevice, error) {
+	return s.resolveSendTargetMode(ctx, deviceID, chatJID, connectionID, false, false, true)
+}
+
+// verifyEmbeddedSendTarget is the R15 embedded existing-chat check,
+// run by interactive user sends after the chats:create gate (see
+// resolveSendTargetUser). Remote targets pass: the gateway send is
+// their verification, and a remote first send is exactly what
+// chats:create authorizes.
+func (s *SendService) verifyEmbeddedSendTarget(ctx context.Context, target *ResolvedDevice, chatJID string) error {
+	if target.Embedded {
+		return s.inbox.VerifyEmbeddedChat(ctx, target.StorageID, chatJID)
+	}
+	return nil
+}
+
+func (s *SendService) resolveSendTargetMode(ctx context.Context, deviceID, chatJID, connectionID string, allowNewChat, exactPair, skipEmbeddedVerify bool) (string, *ResolvedDevice, error) {
 	tenantID, _, err := TenantFromSession(ctx)
 	if err != nil {
 		return "", nil, err
@@ -1221,7 +1277,7 @@ func (s *SendService) resolveSendTargetMode(ctx context.Context, deviceID, chatJ
 	if exactPair && (target.StorageID != deviceID || target.ConnectionID != connectionID) {
 		return "", nil, store.ErrNotFound
 	}
-	if target.Embedded && !allowNewChat {
+	if target.Embedded && !allowNewChat && !skipEmbeddedVerify {
 		if err := s.inbox.VerifyEmbeddedChat(ctx, target.StorageID, chatJID); err != nil {
 			return "", nil, err
 		}

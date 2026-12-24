@@ -72,15 +72,18 @@ type SessionUser struct {
 	AllowedDevicePairs []string
 }
 
-// AllPermissionKeys is Lite's ALL_PERMISSION_KEYS (server/rbac.ts):
-// the full key set the admin system role — and the platform
-// super-admin — hold. Blast keys were removed in migration 023
-// (Blast is platform super-admin only, no tenant permission key
-// exists for it). Kept as a literal so the seed in migration 002
-// and this list cannot drift silently; a test asserts the seeded
-// admin role holds exactly this set.
+// AllPermissionKeys is Lite's ALL_PERMISSION_KEYS (server/rbac.ts)
+// plus chats:create (migration 030, owner order 2026-12-24: starting
+// a conversation with a chat the tenant has never talked to is its
+// own permission, separate from chats:write replies): the full key
+// set the admin system role — and the platform super-admin — hold.
+// Blast keys were removed in migration 023 (Blast is platform
+// super-admin only, no tenant permission key exists for it). Kept as
+// a literal so the seed in migration 002 plus the migration-030
+// grant and this list cannot drift silently; a test asserts the
+// seeded admin role holds exactly this set.
 var AllPermissionKeys = []string{
-	"chats:read", "chats:write", "chats:revoke", "chats:revoke_own",
+	"chats:read", "chats:write", "chats:create", "chats:revoke", "chats:revoke_own",
 	"chats:view_all", "chats:assign", "chats:close",
 	"notes:read", "notes:write", "notes:delete",
 	"schedules:read", "schedules:write", "schedules:manage",
@@ -249,7 +252,7 @@ func (s *Store) SessionUserForUser(ctx context.Context, user *User) (*SessionUse
 // permission keys for a tenant user. R21 (PR9): the role's
 // role_permissions rows are the source of truth — there is no
 // hardcoded role-name shortcut, not even for the admin slug (the
-// seeded admin role holds all 31 keys in the DB, so reading them
+// seeded admin role holds all 32 keys in the DB (migration 030), so reading them
 // gives the same set Lite's isAdminSubject shortcut gave, without
 // the name check). The legacy fallback (no role_id) resolves through
 // the legacy role column's system role row the same way.

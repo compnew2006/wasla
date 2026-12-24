@@ -1213,8 +1213,33 @@ func (s *ScheduleService) createSchedule(ctx context.Context, user *store.Sessio
 	// PR12: creating a schedule for a deleted chat 404s before any
 	// gateway call (Lite schedules.ts:100). The chat comes from the
 	// recipient phone; an unknown recipient has no tombstone.
-	if jid := normalizeWhatsAppJID(phone); jid != "" {
+	jid := normalizeWhatsAppJID(phone)
+	if jid != "" {
 		if err := s.checkChatNotDeleted(ctx, t, deviceID, jid); err != nil {
+			return domainSend.GenericResponse{}, err
+		}
+	}
+	// chats:create (migration 030): scheduling the first message to
+	// a never-contacted chat starts that conversation, so creation
+	// is gated like an interactive first send — otherwise schedules
+	// would bypass the send gate. Reschedule/fire/pause/resume/
+	// cancel of existing schedules are exempt (the creating act was
+	// checked, or predates the permission). Permissions are re-read
+	// from the DB role, like the send family. No embedded
+	// chat-storage proof is wired here, so existence is Lite's own
+	// rows only (store.ChatKnownToTenant limits apply). An
+	// unparseable recipient (jid == "") can never prove an existing
+	// chat, so it needs chats:create too.
+	if user != nil && user.User != nil {
+		fresh, ferr := s.st.GetUserByID(ctx, user.User.ID)
+		if ferr != nil {
+			return domainSend.GenericResponse{}, ferr
+		}
+		su, ferr := s.st.SessionUserForUser(ctx, fresh)
+		if ferr != nil {
+			return domainSend.GenericResponse{}, ferr
+		}
+		if err := assertChatCreatePermission(ctx, s.st, su, s.ownershipTenant(ctx, t, deviceID), t.target, jid, nil); err != nil {
 			return domainSend.GenericResponse{}, err
 		}
 	}
