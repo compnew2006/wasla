@@ -40,7 +40,10 @@ func runCLI(t *testing.T, dir string, env []string, args ...string) (stdout, std
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIHelperProcess$", "--"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{cliHelperEnv + "=1"}
-	for _, key := range []string{"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC"} {
+	// GOCOVERDIR: Wasla CI runs tests with -coverprofile; without
+	// forwarding it the coverage-instrumented child warns on stderr
+	// and every empty-stderr assertion below fails.
+	for _, key := range []string{"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC", "GOCOVERDIR"} {
 		if value, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+value)
 		}

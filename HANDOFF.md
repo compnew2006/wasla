@@ -2384,3 +2384,8 @@ No deploy/release/real numbers. Live checks owed before any
 production claim: paired-device send/receive on new whatsmeow,
 send pacing behaviour if ever enabled, app-state recovery on a
 real hash mismatch.
+CI adaptation: upstream CLI tests re-exec the test binary with a
+scrubbed env and assert empty stderr; Wasla CI's `-coverprofile`
+made the child warn `GOCOVERDIR not set`. Fixed by setting
+`GOCOVERDIR` in the lite-ci test step and forwarding it in the
+test helper's env whitelist (`src/cmd/cli_test.go`, test-only).

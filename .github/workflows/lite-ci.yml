@@ -53,7 +53,14 @@ jobs:
         run: go vet ./...
 
       - name: Test (with coverage profile)
-        run: go test -coverprofile=coverage.out ./...
+        # GOCOVERDIR: upstream CLI tests spawn the built binary and
+        # assert empty stderr; without it the coverage-instrumented
+        # child warns "GOCOVERDIR not set" and those tests fail.
+        env:
+          GOCOVERDIR: ${{ runner.temp }}/gocover
+        run: |
+          mkdir -p "$GOCOVERDIR"
+          go test -coverprofile=coverage.out ./...
 
       # Baseline only, no threshold gate (L-18). Total lands in the
       # job summary so drift is visible across runs. Reporting must
