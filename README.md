@@ -874,6 +874,17 @@ where noted:
   - New operator CLI commands (`setup`, `doctor`, `docker`,
     `test webhook`) pass through explicit invocation only; the
     double-click launcher path is unchanged.
+- Upstream v10.9.0 plus post-release commits (merged 2026-12-24,
+  upstream `e53f3a04`):
+  - **Breaking for direct GOWA API consumers:** generic bad-request
+    responses now return code `VALIDATION_ERROR` instead of
+    `BAD_REQUEST` / `INVALID_REQUEST` / `INVALID_GROUP_ID` (HTTP
+    status and messages unchanged). The Lite dashboard and `/api`
+    already use `VALIDATION_ERROR` and are unaffected.
+  - `POST /send/presence` on a disconnected/unpaired device now
+    returns the documented `409 DEVICE_NOT_READY` instead of 500.
+  - OpenAPI error examples/descriptions corrected; no flag/env
+    removal in this wave.
 
 ## Data and backups
 
