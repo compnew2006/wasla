@@ -2486,3 +2486,55 @@ recommendations.
 No deploy/release/real numbers. Live check owed before any
 production claim: presence 409 and a validation error on a paired
 device through the direct GOWA API.
+
+## 65. Lite UI pin ef0eee5 — landing pricing clarity (2026-12-24, owner order)
+
+Owner ordered 2026-12-24: «استخدم https://github.com/adaptyteam/paywall-expert
+للتسعير وضيفة في صفحة الهبوط». This pins the embedded Lite UI to
+Gowa-Lite PR #64 (merge ef0eee5, "feat(landing): pricing clarity —
+trial timeline, comparison, selected-plan context"). Only
+paywall-expert principles were used (five-second clarity — what it
+costs + one clear CTA; billed amount most prominent; trial timeline
+before the cards; localized formatting; honest copy, no fake
+urgency/social proof). No prices, benchmarks, trial lengths, or
+tactics were copied, and no prices/currency/discounts/guarantees/
+customer counts/recommended plan were invented: all plan/trial data
+stays dynamic from `/api/public/plans` + `/api/public/trial`,
+`price_amount=0` still renders "Contact us" (never "free"), and a
+plan CTA click is page state only — signup starts the trial, it
+does not buy or select a paid plan (no `plan_id` is sent; the
+super-admin still assigns plans manually, no payment collection).
+
+What the visitor sees now: equal-height plan cards with the CTA
+pinned to the bottom (1–2 plan grids centered), the price amount as
+the largest element with Intl grouping via the unified formatter
+(raw currency code + period preserved), `duration_days` as a muted
+subline separate from limits, separate limits/features headings; a
+trial explainer strip above the cards only when trial terms loaded
+and enabled (dynamic duration/limits + connect → invite → handle →
+trial-end timeline; F-13 disabled/error states unchanged); a
+selected-plan banner at signup naming the picked plan + price; a
+numeric comparison table at ≥2 plans generated only from
+price/devices/users/storage/disk/duration (no feature matrix from
+free text, horizontal scroll + sticky label column at 390px); a
+4-question FAQ from existing data/copy only (no refund/support/SLA/
+VAT/discount claims); section `aria-labelledby`, disabled-CTA reason
+via `aria-describedby`, reduced-motion-safe scrolling. AR/EN,
+dark/light, no images — prior landing decisions unchanged.
+
+Pinned by the official scripts/rebuild-lite-ui.sh from a clean clone
+at Lite@ef0eee5; rebuild --check and check-lite-pin.sh OK. Embedded
+bundle index-C9OOKjPc.js (landing chunk landing-BhbrZ3wD.js carries
+the new pricing copy). Pin spots updated together: rebuild script,
+lite-ci.yml ref, NOTICE.md, README.md, inventory.md and the
+embed.go pin comment. Gowa-Lite gates: lint/build clean, npm test
+1401/1401; before/after screenshots with mocked demo fixtures in
+~/workspace/wasla-paywall-pricing-screenshots/. Wasla gates:
+go build/vet/test ./internal/lite/... green.
+
+D30 clean: vendored dist + pin spots + HANDOFF/PROGRESS only — no
+GOWA file touched, no backend change. Blast gate untouched, still
+locked/default-off. No live deploy, no release, no WhatsApp pairing
+— those remain the owner's separate decisions, and the owner
+walkthrough of the new pricing section is still owed before any
+production claim.
