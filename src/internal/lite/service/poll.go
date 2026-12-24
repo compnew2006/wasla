@@ -83,7 +83,17 @@ func (s *SendService) sendPoll(ctx context.Context, caller *store.SessionUser, d
 	if maxAnswer < 1 || maxAnswer > len(clean) {
 		return SendResult{}, &ValidationError{Msg: "max_answer must be between 1 and the number of options"}
 	}
-	tenantID, target, err := s.resolveSendTarget(ctx, deviceID, chatJID, connectionID)
+	// User polls (enforce) resolve like user text sends: grant →
+	// chats:create → R15 embedded verify. The system close-rating
+	// poll keeps the original resolve and is exempt (no acting user;
+	// the chat exists by construction).
+	var tenantID string
+	var target *ResolvedDevice
+	if enforce {
+		tenantID, target, err = s.resolveSendTargetUser(ctx, deviceID, chatJID, connectionID)
+	} else {
+		tenantID, target, err = s.resolveSendTarget(ctx, deviceID, chatJID, connectionID)
+	}
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -94,6 +104,14 @@ func (s *SendService) sendPoll(ctx context.Context, caller *store.SessionUser, d
 	}
 	if caller == nil || caller.User == nil {
 		return SendResult{}, &ValidationError{Msg: "caller is required"}
+	}
+	if enforce {
+		if err := s.assertChatCreateAllowed(ctx, caller.User.ID, tenantID, target, chatJID); err != nil {
+			return SendResult{}, err
+		}
+		if err := s.verifyEmbeddedSendTarget(ctx, target, chatJID); err != nil {
+			return SendResult{}, err
+		}
 	}
 	key := normalizeIdempotencyKey(idempotencyKey)
 	metaUserID := caller.User.ID

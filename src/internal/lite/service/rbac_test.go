@@ -19,7 +19,8 @@ import (
 // service. The permission model is inventoried from Lite
 // server/middleware/auth.ts (requirePermission / requireAnyPermission)
 // + server/rbac.ts (PERMISSION_GROUPS, SYSTEM_ROLE_DEFINITIONS):
-// 10 resources, 31 keys (Lite exact; Blast is super-admin only
+// 10 resources, 32 keys (Lite 31 + chats:create, migration 030;
+// Blast is super-admin only
 // and holds no catalog keys). A single permission is one key; an
 // any-permission check passes when the caller holds any listed key.
 
@@ -91,7 +92,7 @@ func TestRequirePermissionMiddleware(t *testing.T) {
 
 	guard := service.RequirePermission("users", "write")
 
-	// Tenant admin (all 31 keys) passes.
+	// Tenant admin (all 32 keys) passes.
 	app := rbacTestApp(adminSU, guard)
 	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/guarded", nil))
 	require.NoError(t, err)
@@ -104,7 +105,7 @@ func TestRequirePermissionMiddleware(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 
 	// The platform super-admin is denied at the gate even though its
-	// session carries all 31 keys (R20 — fix round 1, I1): passing
+	// session carries all 32 keys (R20 — fix round 1, I1): passing
 	// the gate on all-keys merits IS implicit tenant permission.
 	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.MinCost)
 	require.NoError(t, err)
@@ -152,7 +153,7 @@ func TestRequireAnyPermissionMiddleware(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// The platform super-admin is denied at the gate even though its
-	// session carries all 31 keys (R20 — fix round 1, I1).
+	// session carries all 32 keys (R20 — fix round 1, I1).
 	ctx := context.Background()
 	hash, err := bcrypt.GenerateFromPassword([]byte("password123"), bcrypt.MinCost)
 	require.NoError(t, err)
@@ -175,12 +176,12 @@ func TestRequireAnyPermissionMiddleware(t *testing.T) {
 
 func TestSeededRolePermissionSetsMatchLite(t *testing.T) {
 	// R21 verification, as a regression test: the sets seeded by
-	// migration 002 must equal Lite server/rbac.ts
-	// SYSTEM_ROLE_DEFINITIONS exactly. Migration 021 briefly added
-	// three restricted-Blast keys on admin; 023 removed them from
-	// EVERY tenant role (Blast is platform super-admin only), so
-	// the catalog is back to Lite's 31 keys and no role holds a
-	// blast:* key.
+	// migration 002 equal Lite server/rbac.ts
+	// SYSTEM_ROLE_DEFINITIONS, plus chats:create granted by
+	// migration 030 to every chats:write holder (all three system
+	// roles). Migration 021 briefly added three restricted-Blast
+	// keys on admin; 023 removed them from EVERY tenant role (Blast
+	// is platform super-admin only), so no role holds a blast:* key.
 	st := openTestStore(t)
 	ctx := context.Background()
 
@@ -189,14 +190,14 @@ func TestSeededRolePermissionSetsMatchLite(t *testing.T) {
 	adminPerms, err := st.GetRolePermissions(ctx, admin.ID)
 	require.NoError(t, err)
 	require.Equal(t, store.AllPermissionKeys, adminPerms)
-	require.Len(t, adminPerms, 31)
+	require.Len(t, adminPerms, 32)
 
 	manager, err := st.GetRoleBySlug(ctx, "manager")
 	require.NoError(t, err)
 	managerPerms, err := st.GetRolePermissions(ctx, manager.ID)
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"chats:read", "chats:write", "chats:revoke", "chats:view_all", "chats:assign", "chats:close",
+		"chats:read", "chats:write", "chats:create", "chats:revoke", "chats:view_all", "chats:assign", "chats:close",
 		"notes:read", "notes:write", "notes:delete",
 		"schedules:read", "schedules:write", "schedules:manage",
 		"groups:read", "groups:write", "groups:manage",
@@ -210,7 +211,7 @@ func TestSeededRolePermissionSetsMatchLite(t *testing.T) {
 	agentPerms, err := st.GetRolePermissions(ctx, agent.ID)
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"chats:read", "chats:write", "chats:revoke_own", "chats:assign", "chats:close",
+		"chats:read", "chats:write", "chats:create", "chats:revoke_own", "chats:assign", "chats:close",
 		"notes:read", "notes:write",
 		"schedules:read", "schedules:write", "schedules:manage",
 		"accounts:read",
@@ -232,8 +233,8 @@ func TestPermissionGroupsCatalog(t *testing.T) {
 			total++
 		}
 	}
-	require.Equal(t, 31, total)
-	// The catalog's flat key list is AllPermissionKeys (Lite's 31;
+	require.Equal(t, 32, total)
+	// The catalog's flat key list is AllPermissionKeys (32 keys;
 	// no blast group — super-admin only, not delegable).
 	var flat []string
 	for _, g := range groups {
@@ -279,7 +280,7 @@ func TestRoleServiceCRUD(t *testing.T) {
 	require.Len(t, list, 3)
 	require.True(t, list[0].IsSystem)
 	require.Equal(t, "admin", list[0].Slug)
-	require.Equal(t, 31, len(list[0].Permissions))
+	require.Equal(t, 32, len(list[0].Permissions))
 
 	// Create a custom role: slug generated, exact permissions
 	// assigned (R21: custom roles get exactly what is assigned).

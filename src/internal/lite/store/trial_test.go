@@ -103,7 +103,7 @@ CREATE TABLE sent_message_idempotency (
 
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 29, version)
+	require.Equal(t, 30, version)
 
 	plan, err := st.GetPlan(ctx, "plan_old")
 	require.NoError(t, err)

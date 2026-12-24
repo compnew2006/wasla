@@ -204,6 +204,13 @@ func writeError(c fiber.Ctx, err error) error {
 		return c.Status(status).JSON(fiber.Map{
 			"code": polErr.Code, "message": polErr.Error(),
 		})
+	case errors.Is(err, service.ErrChatCreateForbidden):
+		// chats:create (migration 030): first message to a
+		// never-contacted chat without the permission. Arabic
+		// message like DEVICE_FORBIDDEN — the UI shows it as-is.
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code": "CHATS_CREATE_FORBIDDEN", "message": "ليس لديك صلاحية بدء محادثة جديدة",
+		})
 	case errors.Is(err, service.ErrForbidden):
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 			"code": "FORBIDDEN", "message": "forbidden",

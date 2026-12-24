@@ -2267,3 +2267,55 @@ notarized, signing/notarization planned later. `packaging/START-HERE.txt`
 carries the same summary in both languages, so it ships inside the next
 release zip; the already-published v0.0.4 assets do not change.
 Docs-only, D30-clean (no GOWA file touched).
+## 60. chats:create permission — starting a new conversation (2026-12-24, owner order)
+
+Backend only (no UI pin in this change; the Gowa-Lite dialog pin is a
+later step after that repo merges). New permission key `chats:create`
+(catalog group chats, after chats:write; 32 keys total) separates
+starting a conversation with a never-contacted chat from replying in
+an existing one (chats:write). Migration 030 grants chats:create
+once to every existing role holding chats:write (seeded
+admin/manager/agent — now 32/25/12 keys — and custom roles), so
+nobody loses a capability; a later deliberate removal is never
+re-granted (one-time stamped migration, tested). Roles without
+chats:write gain nothing.
+
+Enforcement is server-side on the user acts that can start a chat:
+text/media/link/poll sends, forward (target chat), and schedule
+creation (a future first message must not bypass the send gate).
+Order per send: tenancy 404 → device grant 403 → chats:create 403
+(`CHATS_CREATE_FORBIDDEN`, Arabic message) → embedded R15 verify →
+idempotency claim, so a refusal leaves no claim and the same key may
+dispatch once the permission is granted. Permissions are re-read
+from the DB role at send time, not from a session snapshot.
+
+"Existing chat" = Lite already knows it for the exact
+(tenant, connection, device, jid): a cached_messages,
+chat_assignments or chat_sync_state row (store.ChatKnownToTenant),
+plus for embedded devices the GOWA chat-storage row the embedded
+chat list is built from. chat_device_states/deleted_chats are not
+proof — a deleted chat reads as new, reviving it needs chats:create.
+Limits: a remote-gateway chat Lite has never seen a
+message/assignment/sync row for reads as new (write-only user
+refused until a chats:create holder or an incoming message makes it
+known); schedule creation has no embedded chat-storage proof wired,
+so a chat-row-only embedded chat reads as new there. Another
+tenant's rows never match (tenant isolation tested).
+
+Exempt, with reasons in service/chats_create.go: Blast
+(super-admin only, own gates, allowNewChat is its point), away
+reply and system sends (close-rating prompt — existing conversation,
+no acting user), reaction/edit/revoke/poll-vote/history (act on
+existing messages), existing schedules firing/reschedule/pause/
+resume/cancel (creating act was checked or predates the permission),
+group creation (groups:* governs).
+
+Embedded limit, plainly: chats:create does NOT open brand-new
+embedded chats — interactive embedded sends keep the R15
+existing-chat verification, so with the permission a new embedded
+chat still 404s exactly as before; without it the same send now
+403s first (the only embedded behavior change, an additional
+refusal). Remote devices are where chats:create actually opens the
+door. Forward keeps its pre-existing no-R15-target-verify behavior:
+with chats:create a forward into a new chat proceeds as before.
+D30-clean: Lite-only files (`src/internal/lite/*`) + this ledger.
