@@ -2694,3 +2694,74 @@ batch savepoints, concurrent duplicate, queue order + STOP barrier.
 Blast locked/default-off; no deploy/release/real WhatsApp. Million
 rerun follows in the load report; Instinct retest owed (WakilMesh
 queue only).
+
+## 69. Upstream merge post-v10.9.0 — daily check (2026-12-25, owner order)
+
+Daily upstream check (owner order 2026-12-24 02:21 Cairo: check both
+source projects daily, PR + merge, never publish). GOWA upstream had
+8 new commits `e53f3a04` (v10.9.0+, PR #310) → `5398a663`:
+business-hours minutes fix (#1101), README Labs account-age removal,
+WhatsApp privacy settings (#1102), contact LID/phone lookup (#1103),
+`device.qr` webhook event (#1104), recording chat presence (#1105),
+round video notes `as_note` (#1106), and README breaking-changes
+section removal (covered in docs).
+
+Merge conflict (1, same pattern as §63/§64): `README.md` (Wasla
+product README kept, post-v10.9.0 notes added; upstream sponsor/GOWA
+Labs blocks not adopted). `settings.go` auto-merged; AppVersion stays
+Wasla `v0.0.4`, comment engine v10.9.0+ `5398a663`. Lite tree: 0 files
+changed by the merge itself. `src/cmd/rest.go` untouched upstream;
+GOWA surface stays off by default with Lite (F-1 intact). Licence
+split and empty AppBasePath (L-21) unchanged.
+
+Classification: **no breaking flag/env/API removal found** in this
+wave. All additions are GOWA operator-surface (still off by default
+with Lite) with no Lite UI added by this merge: `POST
+/user/my/privacy` + extra `GET /user/my/privacy` fields (MCP needs
+the new opt-in `whatsapp:privacy` scope; existing `whatsapp:manage`
+grants do not gain privacy changes; Lite's existing privacy read
+route returns the same response type, so the extra fields flow
+through additively, but no Lite privacy-change UI is added),
+`GET /user/lid` LID/phone
+lookup, `action=recording` chat presence, video `as_note` round
+notes (incompatible options/channels/statuses rejected), and
+additive `/app/info` `privacy_update`/`video_note` flags.
+`device.qr` login codes reach webhooks/`/ws` only when an event list
+explicitly names the event — an empty list keeps sending every other
+event and never the QR code, so Lite's webhook receiver does not
+receive login codes (verified: no Lite code names `device.qr`).
+Device events now omit `device_jid` while a slot waits for a new
+pairing (it named the previous account); consumers must not expect
+it pre-pairing. Business-hours reads fixed to minutes after
+midnight.
+
+gowa-ui: no new commits or releases since the §61 analysis — latest
+main `2bee8122` (2026-12-19, CI deploy fix after v1.21.0
+`515a451f`), already covered; nothing built, no code/UI/text copied
+(no licence file). The three §61 owner decisions (WhatsApp labels
+sync, mute sync, Chatwoot Lite UI) remain open with their
+recommendations. Whether Lite should surface privacy settings, LID
+lookup, recording presence, or video notes is an owner product
+decision; none built here.
+
+No deploy/release/real numbers. Live checks owed before any
+production claim: privacy change + LID lookup + recording presence +
+video note on a paired device through the direct GOWA API, and a
+`device.qr` webhook on an explicitly subscribed receiver.
+
+Gates: local `go build`/`go vet` OK; rebuild `--check` OK from a
+clean pinned Lite clone (`ef0eee5`) and `check-lite-pin.sh` OK;
+smoke `/` + `/health` 200 on loopback, no pairing. Local
+`go test ./...` ran under the parallel million-message rerun's disk
+contention: 30 packages ok, `chatstorage`/`whatsapp`/`ui/rest` hit
+the 10m package timeout with no assertion failures, and `usecase`
+showed only the known pre-existing env failure
+`TestStickerGIFConversionFailureCleansUp` (reproduced on unmerged
+main in §64's run). CI on the merge head was fully green (Go
+build/vet/test, Race Lite, Frontend pin, govulncheck, check,
+setup-windows), which is the authoritative full-suite result for
+this head.
+A targeted local rerun of the three timed-out packages was stopped
+after ~10m wall with ~9s CPU each (disk-starved by the parallel
+million rerun); it produced no result either way and was not
+allowed to keep competing with that work.
