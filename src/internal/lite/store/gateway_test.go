@@ -104,3 +104,46 @@ func TestDeviceAliasIsTenantScoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "New", mappings[0].Alias)
 }
+
+// The webhook hot path resolves one connection by id on every
+// delivery; it must not scan every tenant's connections. These
+// lookups are platform-scope by design (the HMAC secret / super-admin
+// gate above the store is the authorization), so the row carries its
+// tenant_id for the caller to check.
+func TestGatewayConnectionByIDAndFirstEnabled(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenLiteDB(filepath.Join(t.TempDir(), "gowa-lite.db"))
+	require.NoError(t, err)
+	defer func() { _ = st.Close() }()
+
+	for _, id := range []string{"tnt_aaa", "tnt_bbb"} {
+		_, err := st.CreateTenant(ctx, &store.Tenant{ID: id, Name: "Tenant " + id})
+		require.NoError(t, err)
+	}
+	mk := func(tenant, name string, enabled bool) *store.GatewayConnection {
+		conn, err := st.CreateGatewayConnection(ctx, &store.GatewayConnection{
+			TenantID: tenant, Name: name, URL: "http://127.0.0.1:3000/",
+			WebhookSecretEnc: "secret-" + name, Enabled: enabled, Status: "unknown",
+		})
+		require.NoError(t, err)
+		return conn
+	}
+	connB := mk("tnt_bbb", "B-main", true)
+	_ = mk("tnt_aaa", "A-disabled", false)
+	connA := mk("tnt_aaa", "A-main", true)
+
+	got, err := st.GetGatewayConnectionByID(ctx, connB.ID)
+	require.NoError(t, err)
+	require.Equal(t, "tnt_bbb", got.TenantID)
+	require.Equal(t, "secret-B-main", got.WebhookSecretEnc)
+	_, err = st.GetGatewayConnectionByID(ctx, "conn_missing")
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Legacy first-enabled order is (tenant_id, created_at, id) —
+	// the same order ListAllGatewayConnections returned — so tenant
+	// A's enabled connection wins over tenant B's earlier one, and
+	// the disabled A connection is skipped.
+	first, err := st.FirstEnabledGatewayConnection(ctx)
+	require.NoError(t, err)
+	require.Equal(t, connA.ID, first.ID)
+}

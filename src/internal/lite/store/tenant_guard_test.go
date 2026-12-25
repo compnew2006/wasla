@@ -69,7 +69,9 @@ var tenantScopeAllowlist = map[string]string{
 	"ListEnabledDailyResets":          "background", "ListAllTenantMedia": "background",
 	"ListTenantDiskQuotas": "background", "MaxCachedSeq": "background",
 	"ListAllGatewayConnections": "background", "ListAllConnectionDevices": "background",
-	"FindCachedDevicesByGateway": "background", "ListAllScheduleOwnership": "background",
+	"GetGatewayConnectionByID":      "background", // webhook/super-admin resolve by global id; row carries tenant_id
+	"FirstEnabledGatewayConnection": "background", // legacy webhook route; row carries tenant_id
+	"FindCachedDevicesByGateway":    "background", "ListAllScheduleOwnership": "background",
 	"PurgeExpiredDedupState": "background", "ListAllDeviceMappings": "background",
 	"GetConnectionTenant":           "background", // resolves tenant FROM the row
 	"GetDeviceTenant":               "background", // resolves tenant FROM the row

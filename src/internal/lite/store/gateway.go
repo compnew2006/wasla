@@ -98,6 +98,44 @@ FROM gowa_connections WHERE id = ? AND tenant_id = ?`, id, tenantID))
 	return c, err
 }
 
+// GetGatewayConnectionByID returns one connection by its globally
+// unique id, regardless of tenant (platform scope). Callers are the
+// webhook receiver (the HMAC secret is the authentication, and the
+// ingest path re-checks that the connection owns the named device)
+// and super-admin surfaces gated above the store. Tenant callers
+// must use GetGatewayConnection. The row carries its tenant_id.
+// ErrNotFound for an unknown id.
+//
+// This exists because the webhook hot path resolves the verifying
+// secret on every delivery: scanning ListAllGatewayConnections made
+// each message cost O(all tenants' connections) on the single Lite
+// SQLite connection (measured ~12% of CPU samples at 50 tenants in
+// the 2026-12-25 load test).
+func (s *Store) GetGatewayConnectionByID(ctx context.Context, id string) (*GatewayConnection, error) {
+	c, err := scanGatewayConnection(s.db.QueryRowContext(ctx, `
+SELECT `+gatewayConnectionColumns+`
+FROM gowa_connections WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return c, err
+}
+
+// FirstEnabledGatewayConnection returns the first enabled connection
+// in the legacy ListAllGatewayConnections order (tenant_id,
+// created_at, id), or ErrNotFound when none is enabled. Platform
+// scope, same callers as GetGatewayConnectionByID.
+func (s *Store) FirstEnabledGatewayConnection(ctx context.Context) (*GatewayConnection, error) {
+	c, err := scanGatewayConnection(s.db.QueryRowContext(ctx, `
+SELECT `+gatewayConnectionColumns+`
+FROM gowa_connections WHERE enabled = 1
+ORDER BY tenant_id, created_at, id LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return c, err
+}
+
 // GetConnectionTenant returns the tenant owning a gateway connection,
 // regardless of the caller (the webhook receiver verifies signatures
 // without a session — fix round 1, I2). ErrNotFound for an unknown id.
