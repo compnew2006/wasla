@@ -3,8 +3,10 @@ package handler_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -128,7 +130,11 @@ type messageRun struct {
 	Stopped     bool
 }
 
-func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messageRun {
+// runMessageBatch drives total attempted messages whose global
+// indices are [offset, offset+total): tenant/chat/fuzz/duplicate/ID
+// all derive from the global index, so chunks compose into one
+// stage and a re-run chunk dedups by fingerprint.
+func (e *loadEnv) runMessageBatch(total, offset int, idPrefix string, mixed bool) *messageRun {
 	run := &messageRun{Fuzz: map[string]int64{}, Statuses: map[int]int64{}}
 	run.Durs = make([]time.Duration, total)
 	var idx atomic.Int64
@@ -136,7 +142,7 @@ func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messa
 	var fuzzMu sync.Mutex
 	var statusMu sync.Mutex
 	var stop atomic.Bool
-	base := time.Now().UTC().Add(-time.Duration(total) * time.Second)
+	base := time.Now().UTC().Add(-time.Duration(offset+total) * time.Second)
 
 	// Resource monitor.
 	done := make(chan struct{})
@@ -149,8 +155,19 @@ func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messa
 				return
 			case <-ticker.C:
 				n := idx.Load()
-				e.t.Logf("messages progress prefix=%s n=%d/%d db=%dMB rss=%.0fMB free=%dMB",
-					idPrefix, n, total, e.dbBytes()>>20, rssMB(), diskFreeBytes(e.cfg.DBPath)>>20)
+				e.t.Logf("messages progress prefix=%s n=%d/%d offset=%d db=%dMB rss=%.0fMB free=%dMB",
+					idPrefix, n, total, offset, e.dbBytes()>>20, rssMB(), diskFreeBytes(e.cfg.DBPath)>>20)
+				// Durable checkpoint: if the cell restarts, the
+				// chunk is re-run from its offset and dedup makes
+				// the overlap exact; this file records how far
+				// dispatch had reached.
+				if raw, err := json.Marshal(map[string]any{
+					"stage": e.cfg.Stage, "prefix": idPrefix, "offset": offset,
+					"dispatched": n, "total": total, "db_bytes": e.dbBytes(),
+					"at": time.Now().UTC().Format(time.RFC3339),
+				}); err == nil {
+					_ = os.WriteFile(e.cfg.OutPath+".checkpoint.json", append(raw, '\n'), 0o600)
+				}
 				if e.dbBytes() > e.cfg.MaxDBBytes || (diskFreeBytes(e.cfg.DBPath) > 0 && diskFreeBytes(e.cfg.DBPath) < e.cfg.MinFreeBytes) {
 					stop.Store(true)
 				}
@@ -166,10 +183,11 @@ func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messa
 		go func() {
 			defer wg.Done()
 			for {
-				i := int(idx.Add(1) - 1)
-				if i >= total || stop.Load() {
+				local := int(idx.Add(1) - 1)
+				if local >= total || stop.Load() {
 					return
 				}
+				i := offset + local
 				lt := e.tenants[i%len(e.tenants)]
 				chatIdx := (i / len(e.tenants)) % e.cfg.ChatsPerTen
 				chat := e.chatJID(lt.Index, chatIdx)
@@ -204,7 +222,7 @@ func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messa
 					}
 				}
 				st, _, dur, err := e.postWebhook(lt, body, secret)
-				run.Durs[i] = dur
+				run.Durs[local] = dur
 				statusMu.Lock()
 				run.Statuses[st]++
 				statusMu.Unlock()
@@ -242,27 +260,54 @@ func (e *loadEnv) runMessageBatch(total int, idPrefix string, mixed bool) *messa
 	return run
 }
 
+// countExistingLoadMessages counts already-stored valid messages of
+// this stage in [offset, offset+total) — the overlap when a chunk is
+// re-run after a restart. Fuzz slots never store, so they are not
+// counted even if a cross-tenant poison row somehow existed.
+func (e *loadEnv) countExistingLoadMessages(offset, total int) int64 {
+	db := e.sqlDB()
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query("SELECT id FROM cached_messages WHERE id LIKE ?", "load-"+e.cfg.Stage+"-%")
+	require.NoError(e.t, err)
+	defer func() { _ = rows.Close() }()
+	prefix := "load-" + e.cfg.Stage + "-"
+	var n int64
+	for rows.Next() {
+		var id string
+		require.NoError(e.t, rows.Scan(&id))
+		num, err := strconv.Atoi(strings.TrimPrefix(id, prefix))
+		if err != nil {
+			continue
+		}
+		if num >= offset && num < offset+total && !(e.cfg.FuzzPercent > 0 && num%100 < e.cfg.FuzzPercent) {
+			n++
+		}
+	}
+	require.NoError(e.t, rows.Err())
+	return n
+}
+
 func (e *loadEnv) runMessagesLoad() {
 	before := e.countRows("SELECT count(*) FROM cached_messages")
+	existingInRange := e.countExistingLoadMessages(e.cfg.Offset, e.cfg.Messages)
 	cpu0 := cpuSeconds()
 	rss0 := rssMB()
 	db0 := e.dbBytes()
-	run := e.runMessageBatch(e.cfg.Messages, "load-"+e.cfg.Stage, false)
+	run := e.runMessageBatch(e.cfg.Messages, e.cfg.Offset, "load-"+e.cfg.Stage, false)
 	after := e.countRows("SELECT count(*) FROM cached_messages")
 	storedDelta := after - before
 	expectedValid := int64(e.cfg.Messages)
 	if e.cfg.FuzzPercent > 0 {
-		// Exact fuzz count: indices i where i%100 < fuzzPercent.
-		full := int64(e.cfg.Messages / 100)
-		rem := int64(e.cfg.Messages % 100)
-		fuzzN := full * int64(e.cfg.FuzzPercent)
-		if rem > int64(e.cfg.FuzzPercent) {
-			fuzzN += int64(e.cfg.FuzzPercent)
-		} else {
-			fuzzN += rem
+		// Exact fuzz count over the global index range.
+		var fuzzN int64
+		for i := e.cfg.Offset; i < e.cfg.Offset+e.cfg.Messages; i++ {
+			if i%100 < e.cfg.FuzzPercent {
+				fuzzN++
+			}
 		}
 		expectedValid -= fuzzN
 	}
+	expectedStoredDelta := expectedValid - existingInRange
 	e.result.MessagesLoad = map[string]any{
 		"attempted": e.cfg.Messages, "valid_unique_accepted": run.ValidUnique,
 		"expected_valid": expectedValid, "duplicate_redeliveries_ok": run.Duplicates,
@@ -272,7 +317,7 @@ func (e *loadEnv) runMessagesLoad() {
 		"valid_per_second":    float64(run.ValidUnique) / run.Duration.Seconds(),
 		"latency":             latencyStats(run.Durs),
 		"cached_before":       before, "cached_after": after, "stored_delta": storedDelta,
-		"loss_or_extra":   storedDelta - run.ValidUnique,
+		"loss_or_extra": storedDelta - expectedStoredDelta, "offset": e.cfg.Offset, "existing_in_range_before": existingInRange, "expected_stored_delta": expectedStoredDelta,
 		"db_bytes_before": db0, "db_bytes_after": e.dbBytes(),
 		"db_growth_bytes":   e.dbBytes() - db0,
 		"cpu_seconds_delta": cpuSeconds() - cpu0, "rss_mb_start": rss0, "rss_mb_end": rssMB(),
@@ -282,8 +327,8 @@ func (e *loadEnv) runMessagesLoad() {
 	if run.ValidUnique != expectedValid {
 		e.fail("messages: valid accepted %d != expected %d statuses=%v", run.ValidUnique, expectedValid, run.Statuses)
 	}
-	if storedDelta != run.ValidUnique {
-		e.fail("messages: stored delta %d != valid unique %d (loss/extra %d)", storedDelta, run.ValidUnique, storedDelta-run.ValidUnique)
+	if storedDelta != expectedStoredDelta {
+		e.fail("messages: stored delta %d != expected %d (valid %d, existing-in-range %d, loss/extra %d)", storedDelta, expectedStoredDelta, run.ValidUnique, existingInRange, storedDelta-expectedStoredDelta)
 	}
 	if run.Stopped {
 		e.fail("messages: stopped by resource cap")
@@ -384,7 +429,7 @@ func (e *loadEnv) runMixedLoad() {
 	}()
 
 	cpu0 := cpuSeconds()
-	run := e.runMessageBatch(extra, "mixed-"+e.cfg.Stage, true)
+	run := e.runMessageBatch(extra, 0, "mixed-"+e.cfg.Stage, true)
 	stop.Store(true)
 	wg.Wait()
 	after := e.countRows("SELECT count(*) FROM cached_messages")
@@ -419,11 +464,13 @@ func (e *loadEnv) runQuotaProbes() map[string]any {
 	out := map[string]any{}
 	// User quota under concurrency: plan max_users=3, admin exists,
 	// 16 concurrent creates -> exactly 2 admitted.
-	plan, err := e.st.CreatePlan(ctx, &store.Plan{Name: "load-quota-" + e.cfg.Stage, MaxUsers: 3, MaxDevices: 1})
+	// Unique per run: verify may repeat on a resumed DB.
+	suffix := fmt.Sprintf("%s-%d-%d", e.cfg.Stage, e.cfg.Offset, time.Now().UnixNano())
+	plan, err := e.st.CreatePlan(ctx, &store.Plan{Name: "load-quota-" + suffix, MaxUsers: 3, MaxDevices: 1})
 	require.NoError(e.t, err)
 	tenant, admin, err := e.st.CreateTenantWithAdmin(ctx,
 		&store.Tenant{Name: "Quota Tenant", PlanID: plan.ID},
-		&store.User{Username: "quota-admin-" + e.cfg.Stage, DisplayName: "Quota Admin", Role: "admin", PasswordHash: e.passwordHash, IsActive: true})
+		&store.User{Username: "quota-admin-" + suffix, DisplayName: "Quota Admin", Role: "admin", PasswordHash: e.passwordHash, IsActive: true})
 	require.NoError(e.t, err)
 	roles, err := e.st.ListRoles(ctx, tenant.ID)
 	require.NoError(e.t, err)
@@ -440,7 +487,7 @@ func (e *loadEnv) runQuotaProbes() map[string]any {
 		go func(i int) {
 			defer wg.Done()
 			_, err := e.st.CreateUserWithDeviceAccess(ctx, &store.User{
-				TenantID: &tenant.ID, Username: fmt.Sprintf("quota-u-%d", i), DisplayName: "Quota",
+				TenantID: &tenant.ID, Username: fmt.Sprintf("quota-u-%s-%d", suffix, i), DisplayName: "Quota",
 				Role: "agent", RoleID: &agentRoleID, PasswordHash: e.passwordHash, IsActive: true,
 			}, nil)
 			if err == nil {
@@ -458,11 +505,12 @@ func (e *loadEnv) runQuotaProbes() map[string]any {
 	}
 	// Device quota: max_devices=1, concurrent maps -> exactly 1.
 	var devAdmitted atomic.Int64
+	devBase := time.Now().UnixNano() % 9000000
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if err := e.st.MapDeviceWithinQuota(ctx, tenant.ID, fmt.Sprintf("966500001%03d@s.whatsapp.net", i), "quota dev"); err == nil {
+			if err := e.st.MapDeviceWithinQuota(ctx, tenant.ID, fmt.Sprintf("9665%07d@s.whatsapp.net", devBase+int64(i)), "quota dev"); err == nil {
 				devAdmitted.Add(1)
 			}
 		}(i)
@@ -477,7 +525,7 @@ func (e *loadEnv) runQuotaProbes() map[string]any {
 	adminToken, err := e.st.CreateSession(ctx, admin.ID)
 	require.NoError(e.t, err)
 	admin2, err := e.st.CreateUser(ctx, &store.User{
-		TenantID: &tenant.ID, Username: "quota-admin2-" + e.cfg.Stage, DisplayName: "Quota Admin2",
+		TenantID: &tenant.ID, Username: "quota-admin2-" + suffix, DisplayName: "Quota Admin2",
 		Role: "admin", PasswordHash: e.passwordHash, IsActive: true,
 	})
 	require.NoError(e.t, err)

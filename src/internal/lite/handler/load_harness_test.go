@@ -69,6 +69,17 @@ type loadConfig struct {
 	OutPath      string
 	MaxDBBytes   int64
 	MinFreeBytes int64
+	// Resume/chunking: a long stage runs as documented chunks
+	// against ONE DB. Offset is the global message index this chunk
+	// starts at; IDs/fuzz/duplicates derive from the global index,
+	// so re-running a chunk after a cell restart dedups instead of
+	// recounting. Resume reloads the seeded tenants/users from the
+	// existing DB instead of deleting and reseeding it.
+	Resume      bool
+	Offset      int
+	UsersLoad   bool
+	Verify      bool
+	ReloadUsers bool
 }
 
 type loadTenant struct {
@@ -343,6 +354,11 @@ func loadConfigFromEnv(t *testing.T) loadConfig {
 		OutPath:      os.Getenv("WASLA_LOAD_OUT"),
 		MaxDBBytes:   int64(loadEnvInt("WASLA_LOAD_MAX_DB_MB", 8192)) << 20,
 		MinFreeBytes: int64(loadEnvInt("WASLA_LOAD_MIN_FREE_MB", 10240)) << 20,
+		Resume:       os.Getenv("WASLA_LOAD_RESUME") == "1",
+		Offset:       loadEnvInt("WASLA_LOAD_OFFSET", 0),
+		UsersLoad:    os.Getenv("WASLA_LOAD_USERS_LOAD") != "0",
+		Verify:       os.Getenv("WASLA_LOAD_VERIFY") != "0",
+		ReloadUsers:  os.Getenv("WASLA_LOAD_RELOAD_USERS") != "0",
 	}
 	if cfg.Stage == "" {
 		cfg.Stage = "smoke"
@@ -350,6 +366,7 @@ func loadConfigFromEnv(t *testing.T) loadConfig {
 	require.Greater(t, cfg.Tenants, 1)
 	require.GreaterOrEqual(t, cfg.Users, cfg.Tenants)
 	require.GreaterOrEqual(t, cfg.Messages, 0)
+	require.GreaterOrEqual(t, cfg.Offset, 0)
 	require.Greater(t, cfg.Concurrency, 0)
 	require.NotEmpty(t, cfg.DBPath, "WASLA_LOAD_DB is required")
 	require.NotEmpty(t, cfg.OutPath, "WASLA_LOAD_OUT is required")
@@ -376,6 +393,7 @@ func TestWaslaLoadPermissionsHarness(t *testing.T) {
 			"concurrency": cfg.Concurrency, "chats_per_tenant": cfg.ChatsPerTen,
 			"fuzz_percent": cfg.FuzzPercent, "permissions": cfg.Permissions, "mixed": cfg.Mixed,
 			"db_path": cfg.DBPath, "max_db_bytes": cfg.MaxDBBytes, "min_free_bytes": cfg.MinFreeBytes,
+			"resume": cfg.Resume, "offset": cfg.Offset,
 			"go_version": runtime.Version(), "gomaxprocs": runtime.GOMAXPROCS(0), "num_cpu": runtime.NumCPU(),
 		},
 		Notes: []string{
@@ -395,14 +413,18 @@ func TestWaslaLoadPermissionsHarness(t *testing.T) {
 		env.runSecurityProbes()
 		env.runWSProbes()
 	}
-	env.runUsersLoad()
+	if cfg.UsersLoad {
+		env.runUsersLoad()
+	}
 	if cfg.Messages > 0 {
 		env.runMessagesLoad()
 	}
 	if cfg.Mixed && cfg.Messages > 0 {
 		env.runMixedLoad()
 	}
-	env.verifyFinal()
+	if cfg.Verify {
+		env.verifyFinal()
+	}
 	env.result.Resources = env.resourceSnapshot("final")
 	env.result.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	if len(env.result.Failures) > 0 {
@@ -437,8 +459,10 @@ func (e *loadEnv) writeResult() {
 func (e *loadEnv) setup() {
 	t := e.t
 	require.NoError(t, os.MkdirAll(filepath.Dir(e.cfg.DBPath), 0o700))
-	for _, suffix := range []string{"", "-wal", "-shm", ".key"} {
-		_ = os.Remove(e.cfg.DBPath + suffix)
+	if !e.cfg.Resume {
+		for _, suffix := range []string{"", "-wal", "-shm", ".key"} {
+			_ = os.Remove(e.cfg.DBPath + suffix)
+		}
 	}
 	st, err := store.OpenLiteDB(e.cfg.DBPath)
 	require.NoError(t, err)
@@ -507,11 +531,22 @@ func (e *loadEnv) setup() {
 	handler.RegisterAdminRoutes(api.Group("", auth.RequireAuth, auth.RequireSuperAdmin), tenants, plans)
 	e.app = app
 
-	// Super-admin through the real setup HTTP route.
-	e.superToken = setupSuperAdmin(t, app, "load-bootstrap-passcode")
+	if e.cfg.Resume {
+		root, err := st.GetUserByUsername(context.Background(), "root")
+		require.NoError(t, err)
+		e.superToken, err = st.CreateSession(context.Background(), root.ID)
+		require.NoError(t, err)
+	} else {
+		// Super-admin through the real setup HTTP route.
+		e.superToken = setupSuperAdmin(t, app, "load-bootstrap-passcode")
+	}
 }
 
 func (e *loadEnv) seed() {
+	if e.cfg.Resume {
+		e.reloadSeed()
+		return
+	}
 	t := e.t
 	ctx := context.Background()
 	start := time.Now()
@@ -603,6 +638,70 @@ func (e *loadEnv) seed() {
 		"method": "store CreateTenantWithAdmin/CreateRole/CreateUserWithDeviceAccess/CreateSession + GatewayService.CreateConnection + MapDevice; one bcrypt hash reused",
 	}
 	e.t.Logf("seeded tenants=%d users=%d in %s db=%d rss=%.1fMB", len(e.tenants), len(e.users), time.Since(start), e.dbBytes(), rssMB())
+}
+
+// reloadSeed reconstructs the in-memory tenant/user fixtures from an
+// existing harness DB (same stage name: secrets/canaries derive from
+// it deterministically). Sessions are recreated; nothing is reseeded.
+func (e *loadEnv) reloadSeed() {
+	t := e.t
+	ctx := context.Background()
+	start := time.Now()
+	tenants, err := e.st.ListTenants(ctx)
+	require.NoError(t, err)
+	byName := map[string]*store.Tenant{}
+	for _, tenant := range tenants {
+		byName[tenant.Name] = tenant
+	}
+	for i := 0; i < e.cfg.Tenants; i++ {
+		phone := fmt.Sprintf("9665%07d", 1000000+i)
+		deviceID := phone + "@s.whatsapp.net"
+		slotID := fmt.Sprintf("slot-%d", i)
+		tenant := byName[fmt.Sprintf("Load Tenant %d", i)]
+		require.NotNil(t, tenant, "resume: tenant %d not in DB", i)
+		admin, err := e.st.GetUserByUsername(ctx, fmt.Sprintf("load-admin-%d", i))
+		require.NoError(t, err)
+		adminToken, err := e.st.CreateSession(ctx, admin.ID)
+		require.NoError(t, err)
+		lt := &loadTenant{
+			Index: i, ID: tenant.ID, Name: tenant.Name, AdminID: admin.ID, AdminToken: adminToken,
+			Secret: fmt.Sprintf("load-secret-%d-%s", i, e.cfg.Stage), DeviceID: deviceID, SlotID: slotID,
+			Canary: fmt.Sprintf("CANARY-TENANT-%d-%s", i, e.cfg.Stage), RoleIDs: map[string]int64{},
+		}
+		roles, err := e.st.ListRoles(ctx, tenant.ID)
+		require.NoError(t, err)
+		for _, r := range roles {
+			lt.RoleIDs[r.Slug] = r.ID
+		}
+		e.gateway.addDevice(fmt.Sprintf("load-gw-%d", i), slotID, deviceID, phone)
+		conns, err := e.st.ListGatewayConnections(ctx, tenant.ID)
+		require.NoError(t, err)
+		require.NotEmpty(t, conns, "resume: tenant %d has no connection", i)
+		lt.ConnectionID = conns[0].ID
+		e.tenants = append(e.tenants, lt)
+		e.users = append(e.users, loadUser{ID: admin.ID, Tenant: i, Username: admin.Username, Token: adminToken, Role: "admin"})
+	}
+	if e.cfg.ReloadUsers {
+		roleCycle := []string{"agent", "load-responder", "manager", "load-reader", "agent", "load-responder", "load-no-perm", "agent"}
+		for seq := 0; len(e.users) < e.cfg.Users; seq++ {
+			username := fmt.Sprintf("load-u-%d", seq)
+			user, err := e.st.GetUserByUsername(ctx, username)
+			require.NoError(t, err, "resume: user %s", username)
+			token, err := e.st.CreateSession(ctx, user.ID)
+			require.NoError(t, err)
+			e.users = append(e.users, loadUser{
+				ID: user.ID, Tenant: seq % e.cfg.Tenants, Username: username,
+				Token: token, Role: roleCycle[seq%len(roleCycle)],
+			})
+		}
+	}
+	e.result.Seed = map[string]any{
+		"duration_ms": time.Since(start).Milliseconds(), "resumed": true,
+		"tenants": len(e.tenants), "users": len(e.users),
+		"db_bytes": e.dbBytes(), "rss_mb": rssMB(),
+		"method": "reload tenants/admins/connections from existing DB; sessions recreated; bulk users reloaded only when WASLA_LOAD_RELOAD_USERS != 0",
+	}
+	e.t.Logf("reloaded tenants=%d users=%d in %s db=%d rss=%.1fMB", len(e.tenants), len(e.users), time.Since(start), e.dbBytes(), rssMB())
 }
 
 // --- HTTP helpers (goroutine-safe) ---
