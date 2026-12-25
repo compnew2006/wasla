@@ -237,6 +237,12 @@ paths:
                       delete_chat:
                         type: boolean
                         description: Supports deleting a chat and its local history.
+                      privacy_update:
+                        type: boolean
+                        description: Supports changing privacy settings with POST /user/my/privacy.
+                      video_note:
+                        type: boolean
+                        description: Supports `as_note` on POST /send/video.
                       status_styling:
                         type: boolean
                         description: Supports colors and fonts for text statuses.
@@ -363,7 +369,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated list of event names to forward to the device-specific webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
@@ -1016,7 +1022,7 @@ paths:
                   example: 'super-secret-key'
                 webhook_events:
                   type: string
-                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events.
+                  description: Optional comma-separated event whitelist for this device webhook. An empty value inherits the global event filter. An empty global filter allows all events except device.qr, which is sent only when listed.
                   example: 'message,message.ack'
                 webhook_insecure_skip_verify:
                   type: boolean
@@ -1415,6 +1421,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorInternalServer'
+    post:
+      operationId: userChangePrivacy
+      tags:
+        - user
+      summary: Change a privacy setting
+      description: |
+        Change one privacy setting of the selected account and return all of them, read back
+        from WhatsApp. This endpoint sends no contact list with `contact_blacklist` or
+        `contact_allowlist`; manage those lists on the phone.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - setting
+                - value
+              properties:
+                setting:
+                  type: string
+                  enum: [group_add, last_seen, status, profile, read_receipts, online, call_add, messages, defense, stickers]
+                  description: Field of the privacy settings response to change.
+                  example: last_seen
+                value:
+                  type: string
+                  enum: [all, contacts, contact_allowlist, contact_blacklist, match_last_seen, known, none, on_standard, 'off']
+                  description: |
+                    Allowed values per setting: group_add, last_seen, status and profile accept
+                    all, contacts, contact_blacklist or none; read_receipts all or none; online
+                    all or match_last_seen; call_add all or known; messages all or contacts;
+                    defense on_standard or off; stickers contacts, contact_allowlist or none.
+                  example: contacts
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPrivacyResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
   /user/my/groups:
     get:
       operationId: userMyGroups
@@ -1706,6 +1768,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorBadRequest'
+        '409':
+          $ref: '#/components/responses/DeviceNotReady'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorInternalServer'
+  /user/lid:
+    get:
+      operationId: userLid
+      tags:
+        - user
+      summary: Look up a contact's LID and phone number
+      description: |
+        Return the LID and phone JID of a contact. A phone number missing from this server's
+        session store is looked up on WhatsApp like a send recipient. WhatsApp answers with the
+        spelling the account registered (Brazil's ninth digit, Mexico's 521 or 52), which is
+        returned as `pn`, and the lookup stores the pair. WhatsApp offers no lookup by LID, so a
+        LID resolves only when this server's session store already holds its phone number.
+      parameters:
+        - $ref: '#/components/parameters/DeviceIdHeader'
+        - name: phone
+          in: query
+          required: true
+          schema:
+            type: string
+          example: '628912344551'
+          description: International phone number, phone JID or LID (e.g. 123456789012345@lid). Send a leading plus as %2B.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserLIDResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBadRequest'
+        '404':
+          description: No LID and phone number pair is known for this contact
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorNotFound'
         '409':
           $ref: '#/components/responses/DeviceNotReady'
         '500':
@@ -2208,6 +2318,10 @@ paths:
                   type: boolean
                   example: false
                   description: Display video as GIF (looping, silent, autoplay)
+                as_note:
+                  type: boolean
+                  example: false
+                  description: Send as a round video note. Cannot be combined with `caption`, `view_once` or `gif_playback`, or sent to a channel or `status@broadcast`. Check `video_note` in `/app/info` first; older servers ignore this field and send a regular video.
                 duration:
                   type: integer
                   example: 86400
@@ -2568,7 +2682,7 @@ paths:
       tags:
         - send
       summary: Send chat presence (typing indicator)
-      description: Send typing indicator to start or stop showing that you are composing a message. Presence cannot be scheduled; schedule fields (scheduled_at, timezone, recurrence, ...) are rejected with 400.
+      description: Show that you are typing (`start`) or recording audio (`recording`), or clear either indicator (`stop`). Presence cannot be scheduled; a request with `scheduled_at` is rejected with 400.
       parameters:
         - $ref: '#/components/parameters/DeviceIdHeader'
       requestBody:
@@ -2588,9 +2702,9 @@ paths:
                     the known LID if available and otherwise sends to the phone JID.
                 action:
                   type: string
-                  enum: [start, stop]
+                  enum: [start, recording, stop]
                   example: 'start'
-                  description: Action to perform - "start" to begin typing indicator, "stop" to end typing indicator
+                  description: Action to perform - "start" shows typing, "recording" shows recording audio, "stop" clears either one
               required:
                 - phone
                 - action
@@ -7701,6 +7815,21 @@ components:
             read_receipts:
               type: string
               example: all
+            online:
+              type: string
+              example: all
+            call_add:
+              type: string
+              example: all
+            messages:
+              type: string
+              example: all
+            defense:
+              type: string
+              example: 'off'
+            stickers:
+              type: string
+              example: contacts
     PollVoteResponse:
       type: object
       properties:
@@ -9204,6 +9333,24 @@ components:
             is_on_whatsapp:
               type: boolean
               example: true
+    UserLIDResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: SUCCESS
+        message:
+          type: string
+          example: Success get LID
+        results:
+          type: object
+          properties:
+            lid:
+              type: string
+              example: '123456789012345@lid'
+            pn:
+              type: string
+              example: '628912344551@s.whatsapp.net'
     BusinessProfileResponse:
       type: object
       properties:
