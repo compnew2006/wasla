@@ -104,6 +104,12 @@ func (s *UserService) CreateUser(ctx context.Context, caller *store.SessionUser,
 	if err != nil {
 		return nil, err
 	}
+	// Advisory fast-fail before the bcrypt hash: a tenant already
+	// at max_users refuses without paying the hash cost. This is
+	// NOT the enforcement — concurrent creates each pass it while
+	// hashing; the store re-decides inside the insert's BEGIN
+	// IMMEDIATE transaction (CreateUserWithDeviceAccess), and no
+	// transaction is held across bcrypt.
 	if err := s.tenants.CheckUserQuota(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -139,7 +145,7 @@ func (s *UserService) CreateUser(ctx context.Context, caller *store.SessionUser,
 	// the empty (unrestricted) grant.
 	created, err := s.st.CreateUserWithDeviceAccess(ctx, user, pairs)
 	if err != nil {
-		return nil, err
+		return nil, mapQuotaErr(err)
 	}
 	return s.st.SessionUserForUser(ctx, created)
 }
@@ -228,7 +234,7 @@ func (s *UserService) UpdateUser(ctx context.Context, caller *store.SessionUser,
 		RevokeSessions: changedRole || changedPassword || changedDevices || changedActive,
 	})
 	if err != nil {
-		return nil, err
+		return nil, mapQuotaErr(err)
 	}
 	return s.st.SessionUserForUser(ctx, updated)
 }
@@ -268,7 +274,7 @@ func (s *UserService) DeleteUser(ctx context.Context, caller *store.SessionUser,
 	}
 	deleted, err := s.st.DeleteUser(ctx, tenantID, id)
 	if err != nil {
-		return err
+		return mapQuotaErr(err)
 	}
 	if !deleted {
 		return store.ErrNotFound
@@ -282,6 +288,12 @@ func (s *UserService) DeleteUser(ctx context.Context, caller *store.SessionUser,
 // to next" (the check runs only when the target is currently active
 // and next would no longer be an active admin). Non-admin targets
 // always pass.
+//
+// Advisory fast-fail only (it also lets DeleteUser report the
+// self-delete and last-admin refusals together): the authoritative
+// guard re-decides inside the write's BEGIN IMMEDIATE transaction
+// in the store, so concurrent removals of the last two admins
+// admit exactly one.
 func (s *UserService) guardLastAdmin(ctx context.Context, tenantID string, current, next *store.User) error {
 	if !current.IsActive {
 		return nil

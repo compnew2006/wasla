@@ -527,6 +527,11 @@ func (s *Store) DeleteTenant(ctx context.Context, id string) error {
 // check just fails with a clearer error first. An explicit RoleID (PR9:
 // assigning a custom role) is used as-is; otherwise role_id resolves
 // from the legacy role column's system role (admin/agent).
+//
+// CreateUser does NOT charge the max_users quota: tenant user
+// creation goes through CreateUserWithDeviceAccess (quota decided
+// inside its transaction). This path is for seeds and identity rows
+// the quota does not govern.
 func (s *Store) CreateUser(ctx context.Context, u *User) (*User, error) {
 	var created *User
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -545,12 +550,24 @@ func (s *Store) CreateUser(ctx context.Context, u *User) (*User, error) {
 // row survives — a half-created user with an empty (unrestricted)
 // grant must never exist. pairs is the complete allow-list (nil or
 // empty = unrestricted, as everywhere else).
+//
+// The max_users quota is re-checked inside the same BEGIN IMMEDIATE
+// transaction, before the insert: the service's pre-check (before
+// the bcrypt hash, so a full tenant fails fast) is advisory only —
+// concurrent creates each pass it, and this in-transaction decision
+// is the one that admits exactly the creates that fit. The password
+// hash arrives precomputed, so no transaction is ever held across
+// bcrypt. A tenant with no plan is ErrNoPlan; over quota is
+// *QuotaExceededError.
 func (s *Store) CreateUserWithDeviceAccess(ctx context.Context, u *User, pairs []DeviceAccessPair) (*User, error) {
 	if u.TenantID == nil {
 		return nil, fmt.Errorf("lite store: user %q needs a tenant_id to hold a device grant", u.Username)
 	}
 	var created *User
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withImmediateTx(ctx, func(tx *sql.Conn) error {
+		if err := checkUserQuotaTx(ctx, tx, *u.TenantID); err != nil {
+			return err
+		}
 		var err error
 		created, err = insertUserTx(ctx, tx, u)
 		if err != nil {
@@ -564,7 +581,7 @@ func (s *Store) CreateUserWithDeviceAccess(ctx context.Context, u *User, pairs [
 	return created, nil
 }
 
-func insertUserTx(ctx context.Context, tx *sql.Tx, u *User) (*User, error) {
+func insertUserTx(ctx context.Context, tx querier, u *User) (*User, error) {
 	if u.TenantID == nil && u.Role != "super_admin" {
 		return nil, fmt.Errorf("lite store: user %q needs a tenant_id (only super_admin may have none)", u.Username)
 	}
@@ -612,7 +629,9 @@ VALUES (?, ?, ?, ?, (SELECT id FROM roles WHERE slug = ?), ?, ?, ?)`,
 // revoked here — the service revokes them when the password, role, or
 // device access changed or the user was deactivated (Lite Task 1.1/S4);
 // the user-edit path goes through UpdateUserAtomic so the row, the
-// grant, and the revocation commit together (F-5).
+// grant, and the revocation commit together (F-5) and the last-admin
+// guard decides inside the transaction. UpdateUser has no such
+// guard: never use it for user management.
 func (s *Store) UpdateUser(ctx context.Context, tenantID string, id int64, u *User) (*User, error) {
 	var updated *User
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
@@ -643,10 +662,24 @@ type UserUpdateAtomic struct {
 // whole edit back, so e.g. a password change can never land while
 // the old sessions stay live, and a grant change can never land
 // without its revocation (or vice versa).
+//
+// The last-admin guard runs inside the same BEGIN IMMEDIATE
+// transaction, against the row as re-read under the write lock:
+// demoting or deactivating the tenant's last active admin is
+// ErrLastAdminProtected, and two concurrent removals of the last
+// two admins admit exactly one (the service's pre-check is advisory
+// fast-fail only).
 func (s *Store) UpdateUserAtomic(ctx context.Context, tenantID string, id int64, upd UserUpdateAtomic) (*User, error) {
 	var updated *User
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var err error
+	err := s.withImmediateTx(ctx, func(tx *sql.Conn) error {
+		current, err := scanUser(tx.QueryRowContext(ctx,
+			"SELECT "+userColumns+" FROM users WHERE id = ? AND tenant_id = ?", id, tenantID))
+		if err != nil {
+			return err
+		}
+		if err := guardLastAdminTx(ctx, tx, tenantID, current, upd.User); err != nil {
+			return err
+		}
 		updated, err = updateUserTx(ctx, tx, tenantID, id, upd.User)
 		if err != nil {
 			return err
@@ -669,7 +702,7 @@ func (s *Store) UpdateUserAtomic(ctx context.Context, tenantID string, id int64,
 	return updated, nil
 }
 
-func updateUserTx(ctx context.Context, tx *sql.Tx, tenantID string, id int64, u *User) (*User, error) {
+func updateUserTx(ctx context.Context, tx querier, tenantID string, id int64, u *User) (*User, error) {
 	res, err := tx.ExecContext(ctx, `
 UPDATE users
 SET display_name = ?, role = ?, role_id = ?, password_hash = ?, is_active = ?
@@ -688,17 +721,41 @@ WHERE id = ? AND tenant_id = ?`,
 // DeleteUser deletes a tenant-scoped user. Sessions, preferences, and
 // device grants cascade (FKs are on). Unknown id or another tenant's
 // user → false, nil — the service maps it to ErrNotFound.
+//
+// Deleting the tenant's last active admin is ErrLastAdminProtected,
+// decided inside the same BEGIN IMMEDIATE transaction as the delete
+// (guardLastAdminTx): concurrent deletions/demotions of the last
+// two admins admit exactly one removal.
 func (s *Store) DeleteUser(ctx context.Context, tenantID string, id int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		"DELETE FROM users WHERE id = ? AND tenant_id = ?", id, tenantID)
-	if err != nil {
-		return false, fmt.Errorf("lite store: delete user: %w", err)
-	}
-	n, err := res.RowsAffected()
+	deleted := false
+	err := s.withImmediateTx(ctx, func(tx *sql.Conn) error {
+		current, err := scanUser(tx.QueryRowContext(ctx,
+			"SELECT "+userColumns+" FROM users WHERE id = ? AND tenant_id = ?", id, tenantID))
+		if errors.Is(err, ErrNotFound) {
+			return nil // unknown/cross-tenant: deleted stays false
+		}
+		if err != nil {
+			return err
+		}
+		if err := guardLastAdminTx(ctx, tx, tenantID, current, nil); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			"DELETE FROM users WHERE id = ? AND tenant_id = ?", id, tenantID)
+		if err != nil {
+			return fmt.Errorf("lite store: delete user: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		deleted = n > 0
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	return deleted, nil
 }
 
 // CountActiveAdmins counts a tenant's active users on the admin system
@@ -721,11 +778,12 @@ WHERE u.tenant_id = ? AND u.is_active = 1
 // when no ACTIVE super-admin exists yet (C1(a): the check counts active
 // rows only, so a zero-active state re-opens Setup as the recovery
 // path); otherwise ErrSuperAdminExists. The check and the insert run
-// in one transaction.
+// in one BEGIN IMMEDIATE transaction, so concurrent bootstraps admit
+// exactly one.
 func (s *Store) CreateSuperAdmin(ctx context.Context, u *User) (*User, error) {
 	u.Role = "super_admin"
 	u.TenantID = nil
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
+	err := s.withImmediateTx(ctx, func(tx *sql.Conn) error {
 		var n int
 		if err := tx.QueryRowContext(ctx,
 			"SELECT COUNT(*) FROM users WHERE role = 'super_admin' AND is_active = 1").Scan(&n); err != nil {
@@ -779,25 +837,31 @@ func (s *Store) CountSuperAdmins(ctx context.Context) (int, error) {
 // guard is defense-in-depth at the lowest layer where deactivation is
 // possible; any future super-admin management route inherits it.)
 func (s *Store) SetUserActive(ctx context.Context, id int64, active bool) error {
-	if !active {
-		if err := s.assertNotLastActiveSuperAdmin(ctx, id); err != nil {
-			return err
+	// Check and update in one BEGIN IMMEDIATE transaction:
+	// deactivating the last two super-admins concurrently must
+	// leave at least one active (check-then-act admitted both).
+	return s.withImmediateTx(ctx, func(tx *sql.Conn) error {
+		if !active {
+			if err := assertNotLastActiveSuperAdminTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
-	}
-	res, err := s.db.ExecContext(ctx,
-		"UPDATE users SET is_active = ? WHERE id = ?", boolInt(active), id)
-	if err != nil {
-		return fmt.Errorf("lite store: set user active: %w", err)
-	}
-	return expectOneRow(res, "user")
+		res, err := tx.ExecContext(ctx,
+			"UPDATE users SET is_active = ? WHERE id = ?", boolInt(active), id)
+		if err != nil {
+			return fmt.Errorf("lite store: set user active: %w", err)
+		}
+		return expectOneRow(res, "user")
+	})
 }
 
-// assertNotLastActiveSuperAdmin refuses when id is the last active
-// super-admin. Non-super-admin users and re-activations always pass.
-func (s *Store) assertNotLastActiveSuperAdmin(ctx context.Context, id int64) error {
+// assertNotLastActiveSuperAdminTx refuses when id is the last active
+// super-admin, read on q inside the caller's transaction.
+// Non-super-admin users and already-inactive rows always pass.
+func assertNotLastActiveSuperAdminTx(ctx context.Context, q querier, id int64) error {
 	var role string
 	var isActive int
-	if err := s.db.QueryRowContext(ctx,
+	if err := q.QueryRowContext(ctx,
 		"SELECT role, is_active FROM users WHERE id = ?", id).Scan(&role, &isActive); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -807,7 +871,8 @@ func (s *Store) assertNotLastActiveSuperAdmin(ctx context.Context, id int64) err
 	if role != "super_admin" || isActive == 0 {
 		return nil
 	}
-	n, err := s.CountSuperAdmins(ctx)
+	n, err := countTx(ctx, q,
+		"SELECT COUNT(*) FROM users WHERE role = 'super_admin' AND is_active = 1")
 	if err != nil {
 		return err
 	}
@@ -872,6 +937,11 @@ func (s *Store) CountUsersByTenant(ctx context.Context, tenantID string) (int, e
 // MapDevice maps a GOWA device storage ID to a tenant. A device belongs
 // to exactly one tenant: mapping it elsewhere is an error, re-mapping it
 // to the same tenant only updates the alias.
+//
+// MapDevice does NOT charge the max_devices quota. Quota-bearing
+// creation/adoption must use MapDeviceWithinQuota (the check and the
+// insert in one BEGIN IMMEDIATE transaction); this path is for alias
+// updates, alias→JID migration of an already-counted row, and seeds.
 func (s *Store) MapDevice(ctx context.Context, deviceID, tenantID, alias string) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		var owner string
@@ -895,16 +965,24 @@ ON CONFLICT(device_id) DO UPDATE SET tenant_id = excluded.tenant_id, alias = exc
 // MigrateDeviceMapping moves a device mapping from one id to another
 // for the same tenant — the alias→JID migration when a slot pairs
 // (spec D7: the API id becomes the storage id once the device logs in).
-// It is one transaction: the new row is upserted (refusing a move to
-// another tenant, like MapDevice) and the stale old row is deleted, so
-// one paired device never counts twice against max_devices and never
-// appears twice in assignable-accounts (fix round 1, C2). When the ids
-// are equal it behaves exactly like MapDevice.
+// It is one BEGIN IMMEDIATE transaction: the new row is upserted
+// (refusing a move to another tenant, like MapDevice) and the stale
+// old row is deleted, so one paired device never counts twice against
+// max_devices and never appears twice in assignable-accounts (fix
+// round 1, C2). When the ids are equal it behaves exactly like
+// MapDevice.
+//
+// The migration is conditional on the old row still being the
+// tenant's: if it vanished concurrently (device deleted/unmapped
+// between the caller's read and here) and the new id is not already
+// the tenant's, this is ErrNotFound, never a net-new mapping — a
+// migration must not mint a device row the max_devices quota never
+// admitted (MapDeviceWithinQuota is the only net-new path).
 func (s *Store) MigrateDeviceMapping(ctx context.Context, oldDeviceID, newDeviceID, tenantID, alias string) error {
 	if oldDeviceID == newDeviceID {
 		return s.MapDevice(ctx, newDeviceID, tenantID, alias)
 	}
-	return s.withTx(ctx, func(tx *sql.Tx) error {
+	return s.withImmediateTx(ctx, func(tx *sql.Conn) error {
 		var owner string
 		err := tx.QueryRowContext(ctx,
 			"SELECT tenant_id FROM tenant_devices WHERE device_id = ?", newDeviceID).Scan(&owner)
@@ -913,6 +991,18 @@ func (s *Store) MigrateDeviceMapping(ctx context.Context, oldDeviceID, newDevice
 			return ErrDeviceIDTaken
 		case err != nil && !errors.Is(err, sql.ErrNoRows):
 			return err
+		}
+		newOwned := err == nil
+		var oldOwner string
+		err = tx.QueryRowContext(ctx,
+			"SELECT tenant_id FROM tenant_devices WHERE device_id = ?", oldDeviceID).Scan(&oldOwner)
+		switch {
+		case err == nil && oldOwner != tenantID:
+			return ErrDeviceIDTaken
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return err
+		case err != nil && !newOwned:
+			return ErrNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO tenant_devices (device_id, tenant_id, alias, created_at)
@@ -1040,6 +1130,10 @@ ON CONFLICT(tenant_id) DO UPDATE SET used_bytes = excluded.used_bytes, updated_a
 
 // AddStorageUsage adjusts a tenant's counted bytes by delta (negative
 // deltas free space; the CHECK constraint rejects a negative total).
+// Raw accounting primitive: it does not decide the storage quota —
+// media dispatch charges through ReserveStorageQuota (decision and
+// increment in one transaction) and refunds through
+// ReleaseStorageQuota.
 func (s *Store) AddStorageUsage(ctx context.Context, tenantID string, delta int64) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO tenant_storage_usage (tenant_id, used_bytes, updated_at)

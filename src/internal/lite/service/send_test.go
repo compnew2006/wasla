@@ -10,6 +10,7 @@ import (
 	"net/textproto"
 	"sync"
 	"testing"
+	"time"
 
 	domainChat "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/chat"
 	domainMessage "github.com/aldinokemal/go-whatsapp-web-multidevice/domains/message"
@@ -67,7 +68,8 @@ type fakeSender struct {
 	err          error
 	timeout      bool
 	nextID       string
-	panicWith    any // when set, SendText panics with this value
+	panicWith    any           // when set, SendText panics with this value
+	delay        time.Duration // quota-race tests: widen check→account window
 }
 
 func (f *fakeSender) SendText(_ context.Context, req domainSend.MessageRequest) (domainSend.GenericResponse, error) {
@@ -93,6 +95,9 @@ func (f *fakeSender) SendText(_ context.Context, req domainSend.MessageRequest) 
 }
 
 func (f *fakeSender) sendMedia(kind string) (domainSend.GenericResponse, error) {
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mediaKind = kind

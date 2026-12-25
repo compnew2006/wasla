@@ -650,12 +650,23 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, err
 	}
-	if err := s.tenants.CheckStorageQuota(ctx, tenantID, size); err != nil {
+	// Charge the storage quota atomically BEFORE dispatch: the
+	// reservation is the accounting. A check here and an add after
+	// the send let concurrent sends each pass and together
+	// overshoot the quota (check-then-act). A definitively failed
+	// dispatch refunds the charge; success and outcome-unknown
+	// keep it (the bytes may have gone out).
+	if err := s.tenants.ReserveStorageQuota(ctx, tenantID, size); err != nil {
 		// Definitively not dispatched: complete 'failed' so the
 		// same key may re-attempt once quota allows, instead of
 		// stranding the claim pending.
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, err
+	}
+	refundStorage := func() {
+		if err := s.tenants.ReleaseStorageQuota(context.WithoutCancel(ctx), tenantID, size); err != nil {
+			log.Printf("lite send: storage quota refund failed for tenant %s: %v", tenantID, err)
+		}
 	}
 
 	// Agent name: identity always recorded; the caption is signed
@@ -665,6 +676,7 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 	signatureApplied := false
 	policy, perr := readAgentNamePolicy(ctx, s.st, tenantID)
 	if perr != nil {
+		refundStorage()
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, perr
 	}
@@ -673,6 +685,7 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 	}
 	decision, derr := s.decideAgentSignature(ctx, policy, tenantID, target.ConnectionID, target.StorageID, chatJID, ident, upload.Caption, skipSignature)
 	if derr != nil {
+		refundStorage()
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, derr
 	}
@@ -690,18 +703,17 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 		return s.sendMediaRemote(ctx, target, chatJID, kind, upload)
 	})
 	if isSendOutcomeUnknown(sendErr) {
+		// The charge stays: the message may already have gone out.
 		s.completeIdempotency(ctx, tenantID, key, "unknown", nil)
 		return SendResult{Status: "unknown", IdempotencyKey: key}, nil
 	}
 	if sendErr != nil {
+		refundStorage()
 		s.completeIdempotency(ctx, tenantID, key, "failed", nil)
 		return SendResult{}, sendErr
 	}
 	s.completeIdempotency(ctx, tenantID, key, "sent",
 		&store.IdempotencyResult{MessageID: messageID, Status: "sent"})
-	if err := s.st.AddStorageUsage(ctx, tenantID, size); err != nil {
-		log.Printf("lite send: storage usage update failed for tenant %s: %v", tenantID, err)
-	}
 	s.cacheSentMedia(ctx, tenantID, userID, connectionID, deviceID, chatJID, messageID, kind, upload, size, ident, signatureApplied)
 	return SendResult{MessageID: messageID, Status: "sent", IdempotencyKey: key}, nil
 }

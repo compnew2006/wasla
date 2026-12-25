@@ -23,6 +23,11 @@ type TenantMediaFile struct {
 // RecordTenantMedia records (or refreshes) one downloaded media file in
 // the tenant's inventory. The same path re-downloaded replaces its size.
 func (s *Store) RecordTenantMedia(ctx context.Context, tenantID, path string, sizeBytes int64) error {
+	if sizeBytes < 0 {
+		// A negative recorded size would lower the tenant's computed
+		// usage and mint quota headroom out of corrupt accounting.
+		return fmt.Errorf("lite store: record tenant media: negative size %d", sizeBytes)
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO tenant_media_inventory (tenant_id, path, size_bytes, created_at)
 VALUES (?, ?, ?, ?)

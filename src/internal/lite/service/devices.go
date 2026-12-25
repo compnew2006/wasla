@@ -1355,6 +1355,11 @@ func (s *DeviceService) CreateDevice(ctx context.Context, actor *store.SessionUs
 	if err := assertDeviceGrant(actor, strings.TrimSpace(connectionID), strings.TrimSpace(deviceID)); err != nil {
 		return nil, err
 	}
+	// Advisory fast-fail before creating anything external. NOT the
+	// enforcement: concurrent creates each pass it, so the mapping
+	// below re-decides max_devices inside its BEGIN IMMEDIATE
+	// transaction (MapDeviceWithinQuota) and a refused mapping
+	// rolls the just-created external device back.
 	if err := s.tenants.CheckDeviceQuota(ctx, tenantID); err != nil {
 		return nil, err
 	}
@@ -1377,8 +1382,14 @@ func (s *DeviceService) CreateDevice(ctx context.Context, actor *store.SessionUs
 			return nil, s.translateDeviceErr(err)
 		}
 		canonical := canonicalID(*created)
-		if err := s.store.MapDevice(ctx, canonical, tenantID, alias); err != nil {
-			return nil, err
+		if err := s.store.MapDeviceWithinQuota(ctx, tenantID, canonical, alias); err != nil {
+			// The mapping was refused (quota filled by a concurrent
+			// create, or the id was taken): remove the slot just
+			// created so no orphan device lingers unmapped.
+			if rbErr := s.devices.RemoveDevice(context.WithoutCancel(ctx), created.ID); rbErr != nil {
+				log.Printf("lite devices: rollback of unmapped device %s failed: %v", created.ID, rbErr)
+			}
+			return nil, mapQuotaErr(err)
 		}
 		return &DeviceInfo{
 			ID: canonical, PhoneNumber: created.PhoneNumber, DisplayName: created.DisplayName,
@@ -1403,8 +1414,13 @@ func (s *DeviceService) CreateDevice(ctx context.Context, actor *store.SessionUs
 	if canonical == "" {
 		canonical = created.ID
 	}
-	if err := s.store.MapDevice(ctx, canonical, tenantID, alias); err != nil {
-		return nil, err
+	if err := s.store.MapDeviceWithinQuota(ctx, tenantID, canonical, alias); err != nil {
+		// Same rollback as the embedded path: a refused mapping
+		// must not leave an orphan device on the gateway.
+		if rbErr := client.DeleteDevice(context.WithoutCancel(ctx), created.ID); rbErr != nil {
+			log.Printf("lite devices: rollback of unmapped remote device %s failed: %v", created.ID, rbErr)
+		}
+		return nil, mapQuotaErr(err)
 	}
 	// Cache the device on its connection (PR5, I2) so later
 	// connection-less ops resolve locally.

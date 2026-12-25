@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -144,7 +145,32 @@ type TenantService struct {
 	// allowed a download because a check errored (F-17): fail-open
 	// must be countable, not just a log line nobody aggregates.
 	mediaGuardFailOpen atomic.Int64
+	// Inbound disk-quota reservations (see GuardMediaDownload):
+	// announced bytes admitted by the guard but not yet recorded,
+	// per tenant. Guarded by diskMu, which is also held across the
+	// usage read / inventory write so a decision never mixes a
+	// stale usage with a fresh reservation set.
+	diskMu           sync.Mutex
+	diskReservations map[string][]diskReservation
+	// diskReservationTTL bounds how long an admitted-but-never-
+	// recorded download (failed, skipped downstream, process
+	// hiccup) keeps consuming headroom. Field so tests can shrink
+	// it; production uses defaultDiskReservationTTL.
+	diskReservationTTL time.Duration
+	now                func() time.Time
 }
+
+// diskReservation is one guard admission awaiting its recorder.
+type diskReservation struct {
+	bytes   int64
+	expires time.Time
+}
+
+// defaultDiskReservationTTL: a media download that has not recorded
+// within 15 minutes is treated as never landing and its headroom is
+// released. Longer than any healthy download, short enough that a
+// failed one cannot lock a tenant out of its quota for long.
+const defaultDiskReservationTTL = 15 * time.Minute
 
 // MediaGuardFailOpenCount is the number of media downloads allowed
 // by a guard error since boot (F-17). Zero in healthy operation; a
@@ -159,6 +185,9 @@ func NewTenantService(s *store.Store) *TenantService {
 		store:              s,
 		resetLimiter:       newAttemptLimiter(defaultLoginWindow),
 		passwordResetLimit: defaultPasswordResetLimit,
+		diskReservations:   map[string][]diskReservation{},
+		diskReservationTTL: defaultDiskReservationTTL,
+		now:                time.Now,
 	}
 }
 
@@ -322,11 +351,45 @@ func (s *TenantService) planForQuota(ctx context.Context, tenantID string) (*sto
 	return plan, nil
 }
 
-// CheckDeviceQuota refuses device creation when the tenant already uses
-// its plan's max_devices (spec D17/R-T5). Call before creating a device.
-// A 0 limit means UNLIMITED (coordinator ruling, fix round 1): 0 is also
-// what an omitted JSON field decodes to, so 0-as-deny would silently
-// break every plan created without explicit limits.
+// mapQuotaErr translates the store's quota refusals (raised inside
+// the BEGIN IMMEDIATE transaction that guards the write) to the
+// service sentinels handlers already map. Every quota-bearing
+// service call passes its store error through here.
+func mapQuotaErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var qErr *store.QuotaExceededError
+	if errors.As(err, &qErr) {
+		return &QuotaError{Resource: qErr.Resource, Limit: qErr.Limit, Current: qErr.Current}
+	}
+	if errors.Is(err, store.ErrNoPlan) {
+		return ErrNoPlan
+	}
+	if errors.Is(err, store.ErrLastAdminProtected) {
+		return ErrLastAdminProtected
+	}
+	return err
+}
+
+// The Check*Quota functions are advisory fast-fail reads: they let
+// a caller refuse before expensive work (bcrypt, an external device
+// creation, a dispatch). They are NOT the enforcement — between a
+// check and the write it guards, concurrent operations can each
+// pass and together overshoot the plan (check-then-act). The
+// authoritative decision is re-made inside the write's BEGIN
+// IMMEDIATE transaction in the store (CreateUserWithDeviceAccess,
+// MapDeviceWithinQuota, ReserveStorageQuota) or, for inbound disk
+// quota, by the guard's reservation below. Decisions themselves
+// are the store's pure Decide*Quota functions, shared by both
+// layers so they can never drift: 0 limit = UNLIMITED (coordinator
+// ruling, fix round 1 — 0 is also what an omitted JSON field
+// decodes to, so 0-as-deny would silently break every plan created
+// without explicit limits), no plan = refused, byte comparisons
+// overflow-safe.
+
+// CheckDeviceQuota refuses device creation when the tenant already
+// uses its plan's max_devices (spec D17/R-T5).
 func (s *TenantService) CheckDeviceQuota(ctx context.Context, tenantID string) error {
 	plan, err := s.planForQuota(ctx, tenantID)
 	if err != nil {
@@ -339,15 +402,14 @@ func (s *TenantService) CheckDeviceQuota(ctx context.Context, tenantID string) e
 	if err != nil {
 		return err
 	}
-	if int64(count) >= int64(plan.MaxDevices) {
+	if store.DecideCountQuota(true, int64(plan.MaxDevices), int64(count)) == store.QuotaExceeded {
 		return &QuotaError{Resource: "devices", Limit: int64(plan.MaxDevices), Current: int64(count)}
 	}
 	return nil
 }
 
-// CheckUserQuota refuses user creation when the tenant already uses its
-// plan's max_users. Call before creating a user (PR9). A 0 limit means
-// UNLIMITED (see CheckDeviceQuota).
+// CheckUserQuota refuses user creation when the tenant already uses
+// its plan's max_users.
 func (s *TenantService) CheckUserQuota(ctx context.Context, tenantID string) error {
 	plan, err := s.planForQuota(ctx, tenantID)
 	if err != nil {
@@ -360,16 +422,17 @@ func (s *TenantService) CheckUserQuota(ctx context.Context, tenantID string) err
 	if err != nil {
 		return err
 	}
-	if int64(count) >= int64(plan.MaxUsers) {
+	if store.DecideCountQuota(true, int64(plan.MaxUsers), int64(count)) == store.QuotaExceeded {
 		return &QuotaError{Resource: "users", Limit: int64(plan.MaxUsers), Current: int64(count)}
 	}
 	return nil
 }
 
-// CheckStorageQuota refuses a media upload/ingest of bytes when the
-// tenant's counted usage plus bytes would exceed its plan's storage
-// quota. Call before storing media (PR6). A 0 limit means UNLIMITED
-// (see CheckDeviceQuota).
+// CheckStorageQuota refuses a media upload of bytes when the
+// tenant's counted usage plus bytes would exceed its plan's
+// storage quota. The send path charges through ReserveStorageQuota
+// instead; this read remains for callers that only need the
+// decision.
 func (s *TenantService) CheckStorageQuota(ctx context.Context, tenantID string, bytes int64) error {
 	plan, err := s.planForQuota(ctx, tenantID)
 	if err != nil {
@@ -382,20 +445,34 @@ func (s *TenantService) CheckStorageQuota(ctx context.Context, tenantID string, 
 	if err != nil {
 		return err
 	}
-	if used+bytes > plan.StorageQuotaBytes {
-		return &QuotaError{Resource: "storage", Limit: plan.StorageQuotaBytes, Current: used + bytes}
+	if store.DecideBytesQuota(true, plan.StorageQuotaBytes, used, bytes) == store.QuotaExceeded {
+		return &QuotaError{Resource: "storage", Limit: plan.StorageQuotaBytes, Current: store.SaturatingAdd(used, bytes)}
 	}
 	return nil
 }
 
-// CheckDiskQuota refuses an inbound media download of bytes when the
-// tenant's computed disk usage (SUM over tenant_media_inventory, spec
-// D22/R-S2) plus bytes would exceed its plan's disk_quota_bytes — a
-// separate field from storage_quota_bytes, which keeps counting
-// outbound sent media only (R-S1). A 0 limit means UNLIMITED (R-S4).
-// bytes is the size the message announces; 0 means unknown, in which
-// case only an already-over-quota tenant is refused and the recorded
-// actual size governs the next download.
+// ReserveStorageQuota charges bytes against the tenant's storage
+// quota atomically, before the dispatch it pays for (see
+// store.ReserveStorageQuota for the contract). ReleaseStorageQuota
+// refunds a charge whose dispatch definitively did not happen.
+func (s *TenantService) ReserveStorageQuota(ctx context.Context, tenantID string, bytes int64) error {
+	return mapQuotaErr(s.store.ReserveStorageQuota(ctx, tenantID, bytes))
+}
+
+// ReleaseStorageQuota refunds a ReserveStorageQuota charge.
+func (s *TenantService) ReleaseStorageQuota(ctx context.Context, tenantID string, bytes int64) error {
+	return s.store.ReleaseStorageQuota(ctx, tenantID, bytes)
+}
+
+// CheckDiskQuota refuses an inbound media download of bytes when
+// the tenant's computed disk usage (SUM over tenant_media_inventory,
+// spec D22/R-S2) plus bytes would exceed its plan's
+// disk_quota_bytes — a separate field from storage_quota_bytes,
+// which keeps counting outbound sent media only (R-S1). bytes is
+// the size the message announces; 0 means unknown, in which case
+// only an already-over-quota tenant is refused and the recorded
+// actual size governs the next download. Advisory read: the
+// guard's reservation (reserveDiskQuota) is the enforcement.
 func (s *TenantService) CheckDiskQuota(ctx context.Context, tenantID string, bytes int64) error {
 	plan, err := s.planForQuota(ctx, tenantID)
 	if err != nil {
@@ -408,8 +485,8 @@ func (s *TenantService) CheckDiskQuota(ctx context.Context, tenantID string, byt
 	if err != nil {
 		return err
 	}
-	if used+bytes > plan.DiskQuotaBytes {
-		return &QuotaError{Resource: "disk", Limit: plan.DiskQuotaBytes, Current: used + bytes}
+	if store.DecideBytesQuota(true, plan.DiskQuotaBytes, used, bytes) == store.QuotaExceeded {
+		return &QuotaError{Resource: "disk", Limit: plan.DiskQuotaBytes, Current: store.SaturatingAdd(used, bytes)}
 	}
 	return nil
 }
@@ -422,6 +499,19 @@ func (s *TenantService) CheckDiskQuota(ctx context.Context, tenantID string, byt
 // that tenant's usage/quota is checked, so one tenant's overage never
 // blocks another. A non-nil return skips the download; the message
 // itself is still stored/delivered by the caller.
+//
+// Admission RESERVES the announced bytes (reserveDiskQuota): the
+// download itself happens outside Lite, between this guard and
+// RecordMediaDownload, so a bare check would let every concurrent
+// download observe the same headroom and all land (check-then-act).
+// The reservation is in-memory and per-process — Lite is a single
+// binary over one SQLite file, and the hook API carries no token
+// the recorder could present — so it bounds concurrent downloads
+// within this process; it cannot see another process sharing the
+// DB (not a supported deployment), a download announcing 0/unknown
+// size reserves nothing, and an actual size larger than announced
+// is only accounted when recorded. Those residuals are bounded by
+// the recorded-usage check every later download still faces.
 //
 // Fail-open cases, logged: a device with no tenant mapping (standalone
 // GOWA use — nothing to attribute, tenant_id is NOT NULL), a tenant
@@ -453,7 +543,7 @@ func (s *TenantService) GuardMediaDownload(ctx context.Context, deviceID string,
 		log.Printf("lite expiry: tenant check for device %s failed, allowing download (fail-open #%d): %v", deviceID, n, err)
 		return nil
 	}
-	err = s.CheckDiskQuota(ctx, tenantID, sizeBytes)
+	err = s.reserveDiskQuota(ctx, tenantID, sizeBytes)
 	if err == nil || errors.Is(err, ErrNoPlan) {
 		return nil
 	}
@@ -468,11 +558,74 @@ func (s *TenantService) GuardMediaDownload(ctx context.Context, deviceID string,
 	return nil
 }
 
+// reserveDiskQuota decides admission against recorded usage PLUS
+// outstanding guard reservations, and on admission records the
+// reservation — decision and reservation under one lock, with the
+// usage read inside it, so concurrent guards serialize and each
+// sees the others' admitted bytes. The recorder releases the
+// oldest reservation when the actual file lands (the hook carries
+// no token to match on; FIFO is exact when announced == actual and
+// self-corrects through recorded usage otherwise). A reservation
+// whose download never records expires after diskReservationTTL.
+func (s *TenantService) reserveDiskQuota(ctx context.Context, tenantID string, sizeBytes int64) error {
+	plan, err := s.planForQuota(ctx, tenantID)
+	if err != nil {
+		return err // ErrNoPlan keeps the guard's fail-open contract
+	}
+	if plan.DiskQuotaBytes == 0 {
+		return nil // unlimited: nothing to reserve against
+	}
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	used, err := s.store.TenantDiskUsage(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	reserved := s.pruneDiskReservationsLocked(tenantID)
+	committed := store.SaturatingAdd(used, reserved)
+	if store.DecideBytesQuota(true, plan.DiskQuotaBytes, committed, sizeBytes) == store.QuotaExceeded {
+		return &QuotaError{
+			Resource: "disk", Limit: plan.DiskQuotaBytes,
+			Current: store.SaturatingAdd(committed, sizeBytes),
+		}
+	}
+	if sizeBytes > 0 {
+		s.diskReservations[tenantID] = append(s.diskReservations[tenantID], diskReservation{
+			bytes: sizeBytes, expires: s.now().Add(s.diskReservationTTL),
+		})
+	}
+	return nil
+}
+
+// pruneDiskReservationsLocked drops expired reservations for the
+// tenant and returns the still-outstanding reserved bytes.
+// Callers hold diskMu.
+func (s *TenantService) pruneDiskReservationsLocked(tenantID string) int64 {
+	now := s.now()
+	kept := s.diskReservations[tenantID][:0]
+	var total int64
+	for _, r := range s.diskReservations[tenantID] {
+		if now.Before(r.expires) {
+			kept = append(kept, r)
+			total = store.SaturatingAdd(total, r.bytes)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.diskReservations, tenantID)
+	} else {
+		s.diskReservations[tenantID] = kept
+	}
+	return total
+}
+
 // RecordMediaDownload records one successfully downloaded media file in
 // the receiving device's tenant inventory (spec D22/R-S2). Registered
 // with pkg/utils beside GuardMediaDownload. Unknown devices record
 // nothing. A record failure is returned for the caller to log; it never
-// undoes the download.
+// undoes the download. The tenant's oldest guard reservation is
+// released in the same critical section as the inventory write, so
+// a concurrent guard never counts both the reservation and the
+// recorded file (or neither).
 func (s *TenantService) RecordMediaDownload(ctx context.Context, deviceID, path string, sizeBytes int64) error {
 	if deviceID == "" {
 		return nil
@@ -484,7 +637,21 @@ func (s *TenantService) RecordMediaDownload(ctx context.Context, deviceID, path 
 	if err != nil {
 		return err
 	}
-	return s.store.RecordTenantMedia(ctx, tenantID, path, sizeBytes)
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	if err := s.store.RecordTenantMedia(ctx, tenantID, path, sizeBytes); err != nil {
+		return err
+	}
+	s.pruneDiskReservationsLocked(tenantID)
+	if queue := s.diskReservations[tenantID]; len(queue) > 0 {
+		queue = queue[1:]
+		if len(queue) == 0 {
+			delete(s.diskReservations, tenantID)
+		} else {
+			s.diskReservations[tenantID] = queue
+		}
+	}
+	return nil
 }
 
 // ValidateTenantSession validates a tenant for session use: the tenant

@@ -702,7 +702,7 @@ func (s *Store) SetUserDeviceAccess(ctx context.Context, tenantID string, userID
 // user row, its grants, and any session revocation together or not
 // at all. The tenant check runs on the transaction's own view, so a
 // just-inserted user is visible to it.
-func setUserDeviceAccessTx(ctx context.Context, tx *sql.Tx, tenantID string, userID int64, pairs []DeviceAccessPair) error {
+func setUserDeviceAccessTx(ctx context.Context, tx querier, tenantID string, userID int64, pairs []DeviceAccessPair) error {
 	var n int
 	if err := tx.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM users WHERE id = ? AND tenant_id = ?", userID, tenantID).Scan(&n); err != nil {
