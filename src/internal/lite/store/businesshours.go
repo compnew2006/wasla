@@ -163,6 +163,49 @@ SELECT enabled, utc_offset_min, away_messages, min_delay_min, max_delay_min
 	}, nil
 }
 
+// BusinessHoursGate is the ingest hot-path view of a device's
+// business-hours settings: everything MaybeScheduleAwayReply needs
+// to decide, without loading away-message text, and without the
+// windows query when the feature is disabled (the common case —
+// every inbound DM paid both queries plus the suppression checks
+// before this gate existed).
+type BusinessHoursGate struct {
+	Enabled      bool
+	UTCOffsetMin int
+	MinDelayMin  int
+	MaxDelayMin  int
+	Windows      []BusinessHourWindow
+}
+
+// GetBusinessHoursGate reads the gate for one device. ErrNotFound
+// when no row was ever saved (defaults are disabled).
+func (s *Store) GetBusinessHoursGate(ctx context.Context, tenantID, connectionID, deviceID string) (*BusinessHoursGate, error) {
+	var enabled int
+	gate := &BusinessHoursGate{}
+	err := s.db.QueryRowContext(ctx, `
+SELECT enabled, utc_offset_min, min_delay_min, max_delay_min
+  FROM device_business_settings
+ WHERE tenant_id = ? AND connection_id = ? AND device_id = ?`,
+		tenantID, connectionID, deviceID).Scan(
+		&enabled, &gate.UTCOffsetMin, &gate.MinDelayMin, &gate.MaxDelayMin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	gate.Enabled = enabled == 1
+	if !gate.Enabled {
+		return gate, nil
+	}
+	windows, err := s.listBusinessHourWindows(ctx, tenantID, connectionID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	gate.Windows = windows
+	return gate, nil
+}
+
 func (s *Store) listBusinessHourWindows(ctx context.Context, tenantID, connectionID, deviceID string) ([]BusinessHourWindow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, days, start_time, end_time FROM business_hour_windows

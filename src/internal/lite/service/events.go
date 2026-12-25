@@ -232,6 +232,14 @@ type EventIngest struct {
 
 	dropped           atomic.Int64
 	droppedUnrecorded atomic.Int64
+
+	// Group-commit coordinator (events_batch.go): bounded waiter
+	// queue for ordinary messages sharing one SQLite commit.
+	batchMu           sync.Mutex
+	batchPending      []*ingestBatchItem
+	batchPendingBytes int
+	batchRunning      bool
+	batchNotify       chan struct{}
 }
 
 // maxPendingDrops caps the in-memory drop backlog awaiting the async
@@ -362,7 +370,7 @@ func (e *EventIngest) drainQueue() {
 	for {
 		select {
 		case evt := <-e.queue:
-			e.ingestOne(evt)
+			e.ingestCollected(e.collectQueued(evt))
 		default:
 			return
 		}
@@ -411,7 +419,7 @@ func (e *EventIngest) run() {
 	for {
 		select {
 		case evt := <-e.queue:
-			e.ingestOne(evt)
+			e.ingestCollected(e.collectQueued(evt))
 		case <-e.done:
 			// Stop: ingest everything accepted before it, then exit.
 			// stopped already flipped under mu, so the queue can
@@ -663,6 +671,21 @@ func ingestEventChatJID(evt IngestEvent) string {
 // claim back so the redelivery can succeed. Broadcast and hooks run
 // only after that commit.
 func (e *EventIngest) Ingest(ctx context.Context, evt IngestEvent) error {
+	// Ordinary messages group-commit with concurrent deliveries
+	// (events_batch.go); STOP and every other code keep the single
+	// path below, in order.
+	if evt.Code == "MESSAGE_RECEIVED" && evt.Message != nil && evt.Message.ID != "" {
+		item, handled, err := e.prepareOrdinaryMessage(ctx, evt)
+		if err != nil {
+			return err
+		}
+		if handled {
+			if item == nil {
+				return nil // unknown device / expired tenant drop
+			}
+			return e.submitOrdinaryMessage(ctx, item)
+		}
+	}
 	tenantID, err := e.st.GetDeviceTenant(ctx, evt.DeviceID)
 	if errors.Is(err, store.ErrNotFound) {
 		// Permanent: no tenant owns this device, drop silently.
@@ -1443,21 +1466,11 @@ func (e *EventIngest) IngestWebhook(ctx context.Context, connectionID string, en
 // permanent drop. A store failure → (false, err) so the caller can
 // ask the sender to redeliver instead of dropping (L-29).
 func (e *EventIngest) webhookConnectionOwnsDevice(ctx context.Context, connectionID, deviceID string) (bool, error) {
-	connTenant, err := e.st.GetConnectionTenant(ctx, connectionID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
+	owns, err := e.st.ConnectionOwnsDevice(ctx, connectionID, deviceID)
 	if err != nil {
-		return false, fmt.Errorf("lite events: resolve connection tenant: %w", err)
+		return false, fmt.Errorf("lite events: resolve connection/device tenant: %w", err)
 	}
-	deviceTenant, err := e.st.GetDeviceTenant(ctx, deviceID)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("lite events: resolve device tenant: %w", err)
-	}
-	return connTenant == deviceTenant, nil
+	return owns, nil
 }
 
 // webhookCachedMessage maps a webhook message payload onto a cached

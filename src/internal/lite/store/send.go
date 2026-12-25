@@ -426,7 +426,7 @@ func (s *Store) ClaimAndPersistGatewayMessage(ctx context.Context, tenantID, fin
 			outcome = GatewayMessageTombstoneDropped
 			return nil // commit the claim, persist nothing
 		}
-		row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, opts, time.Now().UTC(), reg)
+		row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, opts, time.Now().UTC(), reg, nil)
 		if err != nil {
 			return err // rolls the claim back too
 		}
@@ -438,6 +438,125 @@ func (s *Store) ClaimAndPersistGatewayMessage(ctx context.Context, tenantID, fin
 		return GatewayMessageDuplicate, nil, err
 	}
 	return outcome, stored, nil
+}
+
+// GatewayMessageBatchItem is one ordinary gateway message in a group
+// commit: same fields ClaimAndPersistGatewayMessage takes singly.
+type GatewayMessageBatchItem struct {
+	TenantID    string
+	Fingerprint string
+	Message     CachedMessage
+	Options     UpsertCachedOptions
+	EventMs     int64
+}
+
+// GatewayMessageBatchResult is the per-item outcome of a group commit.
+// Err is set when that item alone failed (its claim rolled back to its
+// savepoint, so a redelivery can succeed) or when the whole batch
+// failed to commit (every item then carries the commit error and
+// nothing was persisted, claimed, or dropped).
+type GatewayMessageBatchResult struct {
+	Outcome GatewayMessageOutcome
+	Stored  *CachedMessage
+	Err     error
+}
+
+// ClaimAndPersistGatewayMessages is the group-commit form of
+// ClaimAndPersistGatewayMessage: many ordinary messages share ONE
+// SQLite transaction (one WAL commit/fsync instead of one per
+// message), while each item keeps the exact single-message L-03
+// contract through its own SAVEPOINT:
+//
+//   - items run sequentially in slice order, so a duplicate later in
+//     the batch sees the first copy's claim and is dropped, and seqs
+//     are assigned in submission order;
+//   - one item's failure rolls back only its claim/upsert — the rest
+//     still commit, and a redelivery of the failed fingerprint (even
+//     later in the same batch) is a first delivery, not a duplicate;
+//   - a tombstone-late item commits its claim and drops, exactly as
+//     singly;
+//   - if the batch commit itself fails, every item reports the error
+//     and nothing is claimed or stored, so every sender redelivers.
+//
+// Callers must only batch ordinary messages whose post-commit effects
+// (broadcast, hooks) they run after this returns, in item order, and
+// only for items with Err == nil and Outcome == Persisted. STOP,
+// edited/ID-less, reaction, revoke and lifecycle events stay on their
+// existing single paths.
+func (s *Store) ClaimAndPersistGatewayMessages(ctx context.Context, items []GatewayMessageBatchItem) []GatewayMessageBatchResult {
+	results := make([]GatewayMessageBatchResult, len(items))
+	for i := range results {
+		results[i].Outcome = GatewayMessageDuplicate
+	}
+	if len(items) == 0 {
+		return results
+	}
+	reg := &blastSuppressionWriteReg{} // one registration for the whole commit
+	defer reg.finish()
+	batch := newCachedMessageBatchState()
+	now := time.Now().UTC()
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		for i, item := range items {
+			msg := item.Message
+			msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
+			msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
+			if _, err := tx.ExecContext(ctx, `SAVEPOINT gateway_batch_item`); err != nil {
+				return err
+			}
+			outcome, stored, itemErr := func() (GatewayMessageOutcome, *CachedMessage, error) {
+				claimed, err := claimGatewayEvent(ctx, tx, item.TenantID, item.Fingerprint)
+				if err != nil {
+					return GatewayMessageDuplicate, nil, err
+				}
+				if !claimed {
+					return GatewayMessageDuplicate, nil, nil
+				}
+				deleted, err := getDeletedChat(ctx, tx, item.TenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return GatewayMessageDuplicate, nil, err
+				}
+				if deleted != nil && item.EventMs <= deleted.DeletedAtMs {
+					return GatewayMessageTombstoneDropped, nil, nil
+				}
+				row, err := s.upsertCachedMessageTx(ctx, tx, item.TenantID, msg, item.Options, now, reg, batch)
+				if err != nil {
+					return GatewayMessageDuplicate, nil, err
+				}
+				return GatewayMessagePersisted, &row, nil
+			}()
+			if itemErr != nil {
+				// Roll back only this item's claim/upsert; the
+				// batch (and its other claims) survives.
+				if _, err := tx.ExecContext(ctx, `ROLLBACK TO gateway_batch_item`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `RELEASE gateway_batch_item`); err != nil {
+					return err
+				}
+				results[i].Err = itemErr
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `RELEASE gateway_batch_item`); err != nil {
+				return err
+			}
+			results[i].Outcome = outcome
+			results[i].Stored = stored
+		}
+		return nil
+	})
+	if err != nil {
+		// Nothing committed: no claim, row, or tombstone drop from
+		// this batch is durable, so every item must be redelivered.
+		// Items that already failed keep their own error.
+		for i := range results {
+			if results[i].Err == nil {
+				results[i].Err = err
+			}
+			results[i].Outcome = GatewayMessageDuplicate
+			results[i].Stored = nil
+		}
+	}
+	return results
 }
 
 // PurgeExpiredGatewayEvents deletes fingerprints older than the

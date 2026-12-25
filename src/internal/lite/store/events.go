@@ -90,12 +90,13 @@ func (s *Store) UpsertCachedMessages(ctx context.Context, tenantID string, msgs 
 	reg := &blastSuppressionWriteReg{}
 	defer reg.finish()
 	now := time.Now().UTC()
+	batch := newCachedMessageBatchState()
 	stored := make([]CachedMessage, 0, len(msgs))
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		for _, msg := range msgs {
 			msg.ChatJID = CanonicalCachedJID(msg.ChatJID)
 			msg.SenderJID = CanonicalCachedJID(msg.SenderJID)
-			row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, opts, now, reg)
+			row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, opts, now, reg, batch)
 			if err != nil {
 				return err
 			}
@@ -109,7 +110,62 @@ func (s *Store) UpsertCachedMessages(ctx context.Context, tenantID string, msgs 
 	return stored, nil
 }
 
-func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID string, msg CachedMessage, opts UpsertCachedOptions, now time.Time, reg *blastSuppressionWriteReg) (CachedMessage, error) {
+// cachedMessageBatchState carries the per-transaction work that a
+// group commit can safely share: the next global seq (loaded once
+// from MAX(seq), then incremented in memory in submission order) and
+// the set of chats whose chat_sync_state row this transaction has
+// already marked has_messages=1. It is only valid inside the one
+// transaction that created it; a rolled-back savepoint releases its
+// seq (see releaseSeq) and never records a touch, so a later item in
+// the same batch redoes both.
+type cachedMessageBatchState struct {
+	nextSeq   int64
+	seqLoaded bool
+	touched   map[string]struct{}
+}
+
+func newCachedMessageBatchState() *cachedMessageBatchState {
+	return &cachedMessageBatchState{touched: make(map[string]struct{})}
+}
+
+func (b *cachedMessageBatchState) allocateSeq(ctx context.Context, tx *sql.Tx) (int64, error) {
+	if b == nil {
+		var maxSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM cached_messages`).Scan(&maxSeq); err != nil {
+			return 0, err
+		}
+		if maxSeq.Valid {
+			return maxSeq.Int64 + 1, nil
+		}
+		return 1, nil
+	}
+	if !b.seqLoaded {
+		var maxSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM cached_messages`).Scan(&maxSeq); err != nil {
+			return 0, err
+		}
+		b.nextSeq = 1
+		if maxSeq.Valid {
+			b.nextSeq = maxSeq.Int64 + 1
+		}
+		b.seqLoaded = true
+	}
+	seq := b.nextSeq
+	b.nextSeq++
+	return seq, nil
+}
+
+// releaseSeq returns the most recently allocated seq after its insert
+// rolled back (savepoint), so a failed item leaves no seq gap and the
+// next successful item takes the same value the single-message path
+// would have assigned.
+func (b *cachedMessageBatchState) releaseSeq(seq int64) {
+	if b != nil && b.seqLoaded && seq == b.nextSeq-1 {
+		b.nextSeq--
+	}
+}
+
+func (s *Store) upsertCachedMessageTx(ctx context.Context, tx *sql.Tx, tenantID string, msg CachedMessage, opts UpsertCachedOptions, now time.Time, reg *blastSuppressionWriteReg, batch *cachedMessageBatchState) (CachedMessage, error) {
 	// Round 13 (Instinct on #275): canonicalize at the funnel
 	// itself, so EVERY writer stores one form — batch upsert
 	// (round 12), gateway-event claim+persist, and outgoing
@@ -235,7 +291,7 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 			tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, msg.ID); err != nil {
 			return CachedMessage{}, err
 		}
-		if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now); err != nil {
+		if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now, batch); err != nil {
 			return CachedMessage{}, err
 		}
 		return merged, nil
@@ -244,14 +300,11 @@ WHERE tenant_id = ? AND connection_id = ? AND device_id = ? AND chat_jid = ? AND
 	if reg != nil && cachedCandidatePairKeys(msg) != "" {
 		reg.ensure()
 	}
-	// New row: the next global seq.
-	var maxSeq sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM cached_messages`).Scan(&maxSeq); err != nil {
+	// New row: the next global seq (batch state loads MAX(seq)
+	// once per transaction instead of once per message).
+	seq, err := batch.allocateSeq(ctx, tx)
+	if err != nil {
 		return CachedMessage{}, err
-	}
-	seq := int64(1)
-	if maxSeq.Valid {
-		seq = maxSeq.Int64 + 1
 	}
 	msg.Seq = seq
 	msg.IsUnreadCandidate = opts.MarkUnreadCandidate && !msg.IsFromMe && !msg.IsRevoked
@@ -275,9 +328,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 		boolToInt(msg.IsEdited), msg.EditedAt, boolToInt(msg.IsUnreadCandidate),
 		msg.CachedAt, msg.UpdatedAt, tenantID, msg.PairEvidence, msg.SenderAltJID,
 		msg.AgentUserID, msg.AgentDisplayName, boolToInt(msg.AgentSignatureApplied)); err != nil {
+		batch.releaseSeq(seq)
 		return CachedMessage{}, err
 	}
-	if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now); err != nil {
+	if err := s.touchChatSyncStateTx(ctx, tx, tenantID, msg.ConnectionID, msg.DeviceID, msg.ChatJID, now, batch); err != nil {
+		batch.releaseSeq(seq)
 		return CachedMessage{}, err
 	}
 	return msg, nil
@@ -285,14 +340,32 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 
 // touchChatSyncStateTx marks the chat as having messages (Lite's
 // upsertCachedMessages touches chat_sync_state with has_messages=1).
-func (s *Store) touchChatSyncStateTx(ctx context.Context, tx *sql.Tx, tenantID, connectionID, deviceID, chatJID string, now time.Time) error {
+func (s *Store) touchChatSyncStateTx(ctx context.Context, tx *sql.Tx, tenantID, connectionID, deviceID, chatJID string, now time.Time, batch *cachedMessageBatchState) error {
+	key := tenantID + "\x00" + connectionID + "\x00" + deviceID + "\x00" + chatJID
+	if batch != nil {
+		if _, done := batch.touched[key]; done {
+			return nil
+		}
+	}
+	// The conflict update only writes when has_messages actually
+	// flips: once a chat is marked, re-touching it on every message
+	// rewrote the row (and its indexes) for an updated_at nobody
+	// reads. A missing row still inserts; a cleared row
+	// (has_messages=0) still flips back to 1.
 	_, err := tx.ExecContext(ctx, `
 INSERT INTO chat_sync_state
   (connection_id, device_id, chat_jid, last_message_time, last_message_ms, needs_catchup, catchup_prev_ms, has_messages, updated_at, tenant_id)
 VALUES (?, ?, ?, '', 0, 0, 0, 1, ?, ?)
-ON CONFLICT(connection_id, device_id, chat_jid) DO UPDATE SET has_messages = 1, updated_at = excluded.updated_at`,
+ON CONFLICT(connection_id, device_id, chat_jid) DO UPDATE SET has_messages = 1, updated_at = excluded.updated_at
+WHERE chat_sync_state.has_messages IS NOT 1`,
 		connectionID, deviceID, chatJID, unix(now), tenantID)
-	return err
+	if err != nil {
+		return err
+	}
+	if batch != nil {
+		batch.touched[key] = struct{}{}
+	}
+	return nil
 }
 
 func firstNonBlank(incoming, existing string) string {
@@ -573,7 +646,7 @@ VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, '', '[]', '', '', '', 0, 1, ?, ?, 0, 
 			at.UTC().Format(time.RFC3339), by, unix(now), unix(now), tenantID); err != nil {
 			return err
 		}
-		if err := s.touchChatSyncStateTx(ctx, tx, tenantID, connectionID, deviceID, chatJID, now); err != nil {
+		if err := s.touchChatSyncStateTx(ctx, tx, tenantID, connectionID, deviceID, chatJID, now, nil); err != nil {
 			return err
 		}
 		changed = true
@@ -1071,7 +1144,7 @@ func (s *Store) RecordSentMessage(ctx context.Context, tenantID string, userID i
 	defer reg.finish()
 	var seq int64
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, UpsertCachedOptions{}, time.Now().UTC(), reg)
+		row, err := s.upsertCachedMessageTx(ctx, tx, tenantID, msg, UpsertCachedOptions{}, time.Now().UTC(), reg, nil)
 		if err != nil {
 			return err
 		}

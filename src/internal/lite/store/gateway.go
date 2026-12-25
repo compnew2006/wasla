@@ -149,6 +149,23 @@ func (s *Store) GetConnectionTenant(ctx context.Context, id string) (string, err
 	return tenantID, err
 }
 
+// ConnectionOwnsDevice reports whether the gateway connection and
+// the device belong to the same tenant, in ONE query (webhook I2
+// check on every delivery; previously two serialized lookups).
+// Unknown connection or device reads as false, not an error.
+func (s *Store) ConnectionOwnsDevice(ctx context.Context, connectionID, deviceID string) (bool, error) {
+	var owns int
+	err := s.db.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM gowa_connections c
+  JOIN tenant_devices td ON td.tenant_id = c.tenant_id
+  WHERE c.id = ? AND td.device_id = ?)`, connectionID, deviceID).Scan(&owns)
+	if err != nil {
+		return false, err
+	}
+	return owns == 1, nil
+}
+
 // GetGatewayConnectionByName resolves a connection by (tenant, name), or
 // ErrNotFound.
 func (s *Store) GetGatewayConnectionByName(ctx context.Context, tenantID, name string) (*GatewayConnection, error) {

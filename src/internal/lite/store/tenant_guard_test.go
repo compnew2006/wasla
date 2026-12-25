@@ -75,6 +75,8 @@ var tenantScopeAllowlist = map[string]string{
 	"PurgeExpiredDedupState": "background", "ListAllDeviceMappings": "background",
 	"GetConnectionTenant":           "background", // resolves tenant FROM the row
 	"GetDeviceTenant":               "background", // resolves tenant FROM the row
+	"GetDeviceTenantExpiry":         "background", // resolves tenant+expiry FROM the row
+	"ConnectionOwnsDevice":          "background", // compares tenant FROM both rows
 	"UnmapDevice":                   "background", // device id is globally unique
 	"ListExpiryDisconnectedDevices": "background", // renewal sweep, rows carry tenant_id
 	"ListDueBlastCampaigns":         "background", // blast engine sweep, rows carry tenant_id
@@ -87,6 +89,7 @@ var tenantScopeAllowlist = map[string]string{
 	"CreateGatewayConnection": "struct", "UpdateGatewayConnection": "struct",
 	"UpsertConnectionDevice": "struct", "RecordIngestDrops": "struct",
 	"CreateUser": "struct", "CreateUserWithDeviceAccess": "struct",
+	"ClaimAndPersistGatewayMessages": "struct", // each batch item carries TenantID
 	// Blast: BlastCampaign/BlastRecipient/BlastOptOut/BlastAuditEntry
 	// all carry TenantID inside the parameter struct.
 	"CreateBlastCampaign": "struct", "CompleteBlastCampaignIfDone": "struct",
