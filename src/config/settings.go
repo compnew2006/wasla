@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.9.0+ (e53f3a04)
+	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.9.0+ (5398a663)
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -69,7 +69,7 @@ var (
 	// so receivers are not asked to trust a key that ships in the documentation.
 	WhatsappWebhookSecret             = ""
 	WhatsappWebhookInsecureSkipVerify = false                    // Skip TLS certificate verification for webhooks (insecure)
-	WhatsappWebhookEvents             []string                   // Whitelist of events to forward to webhook (empty = all events)
+	WhatsappWebhookEvents             []string                   // Whitelist of events to forward to webhook (empty = all events except device.qr)
 	WhatsappWebhookIgnoreJids         []string                   // JIDs (or "@g.us"/"@s.whatsapp.net"/"@lid" wildcards) to skip when forwarding to webhooks
 	WhatsappWebhookAllDeviceReceipts  = false                    // Forward receipts from all linked devices, not only the primary device
 	WhatsappWebhookIncludeOutgoing    = false                    // Forward messages sent through the API as message events with source "api"

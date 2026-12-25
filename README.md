@@ -885,6 +885,34 @@ where noted:
     returns the documented `409 DEVICE_NOT_READY` instead of 500.
   - OpenAPI error examples/descriptions corrected; no flag/env
     removal in this wave.
+- Upstream post-v10.9.0 commits (merged 2026-12-25, upstream
+  `5398a663`): no breaking flag/env/API removal found in this wave.
+  - **Privacy settings:** `POST /user/my/privacy` changes one
+    WhatsApp privacy setting and returns all of them read back;
+    `GET /user/my/privacy` also returns `online`, `call_add`,
+    `messages`, `defense`, and `stickers`. MCP clients need the new
+    opt-in `whatsapp:privacy` scope — existing `whatsapp:manage`
+    grants do not gain privacy changes. GOWA operator surface; no
+    Lite UI added by this merge.
+  - **LID lookup:** `GET /user/lid` returns a contact's LID and
+    phone JID given either one (a LID resolves only from stored
+    pairs). GOWA operator surface; no Lite UI added.
+  - **`device.qr` webhook event:** login QR codes and the state
+    ending/interrupting login are reported over webhooks and `/ws`
+    only when an event list explicitly names `device.qr` — an empty
+    list keeps sending every other event and never the QR code, so
+    Lite's webhook receiver does not receive login codes. Device
+    events omit `device_jid` while a slot waits for a new pairing
+    (it named the previous account).
+  - **Recording presence:** `POST /send/chat-presence` accepts
+    `action=recording` (composing with audio media; `stop` clears
+    either indicator).
+  - **Round video notes:** video sends accept `as_note` (REST and
+    MCP), rejecting incompatible options, channels, and statuses.
+    No Lite UI added by this merge.
+  - Business-hours reads fixed to minutes after midnight;
+    `/app/info` additively reports `privacy_update` and
+    `video_note`.
 
 ## Data and backups
 
