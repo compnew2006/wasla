@@ -577,11 +577,6 @@ func (s *BusinessHoursService) UpdateSettings(ctx context.Context, actor *store.
 // the last 12h. Anything else returns (nil, nil) — fail-silent, like
 // Lite: an unexpected error only logs, it never blocks ingestion.
 func (s *BusinessHoursService) MaybeScheduleAwayReply(ctx context.Context, tenantID string, in InboundAwayReply) (*store.PendingAwayReply, error) {
-	// F-9 full stop: inbound to an expired tenant schedules no
-	// away reply (fail-silent, like every other skip here).
-	if err := checkTenantNotExpired(ctx, s.st, tenantID); err != nil {
-		return nil, nil
-	}
 	deviceID := strings.TrimSpace(in.DeviceID)
 	chatJID := normalizeWhatsAppJID(strings.TrimSpace(in.ChatJID))
 	senderJID := normalizeWhatsAppJID(strings.TrimSpace(in.SenderJID))
@@ -597,6 +592,37 @@ func (s *BusinessHoursService) MaybeScheduleAwayReply(ctx context.Context, tenan
 	if own := normalizeWhatsAppJID(strings.TrimSpace(in.DeviceOwnJID)); own != "" && own == senderJID {
 		return nil, nil
 	}
+	connID := strings.TrimSpace(in.ConnectionID)
+	// Hot-path gate first (profile 2026-12-25): when business hours
+	// are disabled for this device (the default) or the message
+	// arrived inside a window, no away reply can schedule, so the
+	// expiry/internal-number/tombstone/blocked/suppression checks
+	// below would be pure cost on every inbound DM. The outcome is
+	// identical; only error visibility for those checks changes,
+	// and the hook is fail-silent by contract. When the gate passes,
+	// every check still runs before the claim, in the same order.
+	gate, err := s.st.GetBusinessHoursGate(ctx, tenantID, connID, deviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil // never configured: defaults are disabled
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !gate.Enabled {
+		return nil, nil
+	}
+	now := s.now()
+	nowMs := now.UnixMilli()
+	// Broken config (incl. an empty windows list) reads as inside
+	// hours, so it schedules nothing.
+	if IsWithinBusinessHours(gate.Windows, now, gate.UTCOffsetMin) {
+		return nil, nil
+	}
+	// F-9 full stop: inbound to an expired tenant schedules no
+	// away reply (fail-silent, like every other skip here).
+	if err := checkTenantNotExpired(ctx, s.st, tenantID); err != nil {
+		return nil, nil
+	}
 	// An internal library number never gets a reply: the sender JID
 	// resolves to a mapped device (any tenant — the mapping is the
 	// library's own device list).
@@ -605,7 +631,6 @@ func (s *BusinessHoursService) MaybeScheduleAwayReply(ctx context.Context, tenan
 	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	connID := strings.TrimSpace(in.ConnectionID)
 	// A late inbound message for a deleted chat must not schedule an
 	// away reply (Lite re-review round 3, fix 1) — the guard runs
 	// before claimPendingAwayReply, i.e. before any write.
@@ -649,23 +674,7 @@ func (s *BusinessHoursService) MaybeScheduleAwayReply(ctx context.Context, tenan
 	} else if suppressed {
 		return nil, nil
 	}
-	settings, err := s.st.GetBusinessHoursSettings(ctx, tenantID, connID, deviceID)
-	if errors.Is(err, store.ErrNotFound) {
-		settings = defaultBusinessHoursSettings(deviceID)
-	} else if err != nil {
-		return nil, err
-	}
-	if !settings.Enabled {
-		return nil, nil
-	}
-	now := s.now()
-	nowMs := now.UnixMilli()
-	// Broken config (incl. an empty windows list) reads as inside
-	// hours, so it schedules nothing.
-	if IsWithinBusinessHours(settings.Windows, now, settings.UTCOffsetMin) {
-		return nil, nil
-	}
-	delayMs := sampleDelayMs(settings.MinDelayMin, settings.MaxDelayMin, s.rand)
+	delayMs := sampleDelayMs(gate.MinDelayMin, gate.MaxDelayMin, s.rand)
 	pending, err := s.st.ClaimPendingAwayReply(ctx, tenantID, connID, deviceID, chatJID, nowMs+delayMs, nowMs)
 	if err != nil {
 		return nil, err

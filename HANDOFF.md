@@ -2644,3 +2644,53 @@ Rate on this disk unchanged (178.1 → 178.2 msg/s); the O(tenants)
 term is removed. D30 clean: Go changes only under
 `src/internal/lite/*`. Instinct retest owed (WakilMesh queue);
 Blast remains locked/default-off.
+
+## 68. Message-ingest group commit (2026-12-25, owner order)
+
+Owner order 2026-12-25: «حسّن سرعة إدخال الرسائل الأول وبعدين أعد
+المليون». Profile first, same cell disk (no tmpfs): fresh baseline
+50 tenants/1,000 users/20,000 attempted (2% fuzz, 1% duplicates,
+concurrency 32) = 126.8 msg/s, p50 76.3ms, p95 560.1ms, p99
+1302.3ms, 19,600/19,600 stored zero loss, CPU 33.8s over 157.8s
+wall — commit/disk wait, not CPU. Per ordinary message the path paid
+one SQLite transaction commit, a MAX(seq) lookup, a chat_sync_state
+rewrite, five serialized identity/expiry lookups, and (production
+wiring) the business-hours hook's expiry/internal-number/tombstone/
+blocked/suppression checks before it ever looked at whether business
+hours were enabled.
+
+Change (Lite only, D30 clean): ordinary MESSAGE_RECEIVED with an ID
+and no Blast STOP intent group-commits — concurrent webhook waiters
+and embedded-queue backlog share one transaction
+(`store.ClaimAndPersistGatewayMessages`, savepoint per message, seq
+range allocated once, chat_sync_state touched once per chat per
+batch and only when has_messages flips). Bounds: 32 items / 256KB
+per commit, waiter queue 1024 items / 8MB with explicit
+ErrIngestBatchBusy backpressure (webhook 503), lone message never
+waits, backlog tops up at most 2ms, leadership rotates per batch.
+Semantics preserved per message: claim+persist atomic, duplicate in
+batch dropped, one failure rolls back only its claim (redelivery —
+even later in the same batch — succeeds), tombstone-late dropped
+with claim committed, seqs in submission order, device-ownership and
+tenant-expiry rechecked at execution, broadcast/hooks after commit
+in batch order, webhook ack only after commit+effects. STOP stays a
+barrier on the single path (pending before dedup, finalize after
+broadcast, no away reply); edited/ID-less/reaction/revoke/poll/
+lifecycle unchanged, embedded worker flushes the batch before any
+of them. No durability weakening: synchronous mode untouched, no
+ack-before-commit, no lossy queue. Also: webhook connection-owns-
+device and device-tenant+expiry are single queries; the away-reply
+hook checks the business-hours gate (one query, windows only when
+enabled) before the expensive suppression path — disabled/inside-
+hours outcome identical, all checks still run before any claim.
+
+Same-conditions rerun: 227.4 msg/s (1.79x), p50 38.7ms, p95
+516.8ms, p99 646.2ms, 19,600/19,600 zero loss, integrity ok, FK
+clean, canary mismatch 0. 64-item/5ms batches measured no better
+(226.8/s) and were not adopted; remaining bottleneck is write volume
+(index pages per message) + checkpoint on this disk, not commit
+count. Full `go test ./internal/lite/...` green; new tests cover
+batch savepoints, concurrent duplicate, queue order + STOP barrier.
+Blast locked/default-off; no deploy/release/real WhatsApp. Million
+rerun follows in the load report; Instinct retest owed (WakilMesh
+queue only).

@@ -1045,6 +1045,26 @@ func (s *Store) GetDeviceTenant(ctx context.Context, deviceID string) (string, e
 	return tenantID, err
 }
 
+// GetDeviceTenantExpiry resolves a device's tenant and that tenant's
+// expiry in ONE query: the ingest hot path previously paid
+// GetDeviceTenant + GetTenant (expiry check) per message, serialized
+// on the single store connection. ErrNotFound for an unmapped device.
+func (s *Store) GetDeviceTenantExpiry(ctx context.Context, deviceID string) (string, *time.Time, error) {
+	var tenantID string
+	var expires sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+SELECT td.tenant_id, t.expires_at
+FROM tenant_devices td JOIN tenants t ON t.id = td.tenant_id
+WHERE td.device_id = ?`, deviceID).Scan(&tenantID, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, ErrNotFound
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return tenantID, fromUnixPtr(expires), nil
+}
+
 // ListDevicesByTenant returns the device mappings of one tenant only.
 func (s *Store) ListDevicesByTenant(ctx context.Context, tenantID string) ([]DeviceMapping, error) {
 	rows, err := s.db.QueryContext(ctx, `
