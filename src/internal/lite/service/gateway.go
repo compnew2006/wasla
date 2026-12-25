@@ -1336,16 +1336,11 @@ func (s *GatewayService) GetConnection(ctx context.Context, id string) (*Gateway
 		return nil, err
 	}
 	if isSuper {
-		rows, err := s.store.ListAllGatewayConnections(ctx)
+		row, err := s.store.GetGatewayConnectionByID(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			if row.ID == id {
-				return toGatewayConnectionView(row), nil
-			}
-		}
-		return nil, store.ErrNotFound
+		return toGatewayConnectionView(row), nil
 	}
 	row, err := s.store.GetGatewayConnection(ctx, tenantID, id)
 	if err != nil {
@@ -1590,18 +1585,9 @@ func (s *GatewayService) TestConnection(ctx context.Context, id string, urlOverr
 	}
 	var row *store.GatewayConnection
 	if isSuper {
-		rows, err := s.store.ListAllGatewayConnections(ctx)
+		row, err = s.store.GetGatewayConnectionByID(ctx, id)
 		if err != nil {
 			return ProbeResult{}, err
-		}
-		for _, r := range rows {
-			if r.ID == id {
-				row = r
-				break
-			}
-		}
-		if row == nil {
-			return ProbeResult{}, store.ErrNotFound
 		}
 	} else {
 		row, err = s.store.GetGatewayConnection(ctx, tenantID, id)
@@ -1658,18 +1644,9 @@ func (s *GatewayService) ClientFor(ctx context.Context, connectionID string) (*G
 	}
 	var row *store.GatewayConnection
 	if isSuper {
-		rows, err := s.store.ListAllGatewayConnections(ctx)
+		row, err = s.store.GetGatewayConnectionByID(ctx, connectionID)
 		if err != nil {
 			return nil, err
-		}
-		for _, r := range rows {
-			if r.ID == connectionID {
-				row = r
-				break
-			}
-		}
-		if row == nil {
-			return nil, store.ErrNotFound
 		}
 	} else {
 		row, err = s.store.GetGatewayConnection(ctx, tenantID, connectionID)
@@ -1695,16 +1672,11 @@ func (s *GatewayService) ClientFor(ctx context.Context, connectionID string) (*G
 // authentication for webhooks). Returns ("", nil) when the connection
 // has no secret stored, and store.ErrNotFound for an unknown id.
 func (s *GatewayService) WebhookSecretForConnection(ctx context.Context, connectionID string) (string, error) {
-	rows, err := s.store.ListAllGatewayConnections(ctx)
+	row, err := s.store.GetGatewayConnectionByID(ctx, connectionID)
 	if err != nil {
 		return "", err
 	}
-	for _, row := range rows {
-		if row.ID == connectionID {
-			return decryptSecret(row.WebhookSecretEnc, s.keyPath)
-		}
-	}
-	return "", store.ErrNotFound
+	return decryptSecret(row.WebhookSecretEnc, s.keyPath)
 }
 
 // FirstEnabledConnection returns the first enabled connection's id and
@@ -1714,21 +1686,18 @@ func (s *GatewayService) WebhookSecretForConnection(ctx context.Context, connect
 // connection's secret is never substituted. ("", "", nil) when no
 // enabled connection exists. Fix round 1, M4.
 func (s *GatewayService) FirstEnabledConnection(ctx context.Context) (string, string, error) {
-	rows, err := s.store.ListAllGatewayConnections(ctx)
+	row, err := s.store.FirstEnabledGatewayConnection(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", "", nil
+	}
 	if err != nil {
 		return "", "", err
 	}
-	for _, row := range rows {
-		if !row.Enabled {
-			continue
-		}
-		secret, err := decryptSecret(row.WebhookSecretEnc, s.keyPath)
-		if err != nil {
-			return "", "", err
-		}
-		return row.ID, secret, nil
+	secret, err := decryptSecret(row.WebhookSecretEnc, s.keyPath)
+	if err != nil {
+		return "", "", err
 	}
-	return "", "", nil
+	return row.ID, secret, nil
 }
 
 func (s *GatewayService) connectionWithCredentials(ctx context.Context, id string) (*store.GatewayConnection, string, string, error) {
@@ -1738,18 +1707,9 @@ func (s *GatewayService) connectionWithCredentials(ctx context.Context, id strin
 	}
 	var row *store.GatewayConnection
 	if isSuper {
-		rows, err := s.store.ListAllGatewayConnections(ctx)
+		row, err = s.store.GetGatewayConnectionByID(ctx, id)
 		if err != nil {
 			return nil, "", "", err
-		}
-		for _, r := range rows {
-			if r.ID == id {
-				row = r
-				break
-			}
-		}
-		if row == nil {
-			return nil, "", "", store.ErrNotFound
 		}
 	} else {
 		row, err = s.store.GetGatewayConnection(ctx, tenantID, id)
