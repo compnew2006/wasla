@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/blaststop"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/store"
 )
 
@@ -825,9 +826,9 @@ func blastFileStopVerdictInEntries(entries []blastStopOutboxEntry,
 			verdict.unliftable = true
 			continue
 		}
-		if at := entry.stoppedAt(); at.After(verdict.liftableAt) {
-			verdict.liftableAt = at
-		}
+		// Latest liftable file STOP wins; an old redelivered
+		// entry never moves it backwards (blaststop core).
+		verdict.liftableAt = blaststop.LatestInstant(verdict.liftableAt, entry.stoppedAt())
 		if trusted {
 			seen := false
 			for _, k := range verdict.consentPhones {
@@ -1035,22 +1036,30 @@ func blastFileOptedOut(ctx context.Context, st *store.Store, tenantID, phone, ji
 	if err != nil {
 		return false, err
 	}
-	if verdict.unliftable {
-		return true, nil
-	}
-	if verdict.liftableAt.IsZero() {
-		return false, nil
-	}
-	for _, k := range verdict.consentPhones {
-		optedInAt, err := st.LatestBlastOptInAt(ctx, tenantID, k)
-		if err != nil {
-			return false, err
+	return blastFileVerdictOptedOut(ctx, st, tenantID, verdict)
+}
+
+// blastFileVerdictOptedOut applies the blaststop decision core
+// to one classified file verdict: an unliftable file STOP
+// (unproven identity) blocks regardless of consent; a liftable
+// one stands unless strictly newer consent is recorded on a
+// resolved/trusted phone form. Consent lookups run only when
+// they can change the answer, preserving the previous error
+// surface exactly.
+func blastFileVerdictOptedOut(ctx context.Context, st *store.Store, tenantID string, verdict blastFileStopVerdict) (bool, error) {
+	var optIns []blaststop.OptIn
+	if !verdict.unliftable && !verdict.liftableAt.IsZero() {
+		for _, k := range verdict.consentPhones {
+			optedInAt, err := st.LatestBlastOptInAt(ctx, tenantID, k)
+			if err != nil {
+				return false, err
+			}
+			optIns = append(optIns, blaststop.OptIn{At: optedInAt, IdentityProven: true})
 		}
-		if optedInAt.After(verdict.liftableAt) {
-			return false, nil
-		}
 	}
-	return true, nil
+	return blaststop.Suppressed(
+		[]blaststop.Stop{{At: verdict.liftableAt, IdentityProven: !verdict.unliftable}},
+		optIns), nil
 }
 
 // blastOptedOutConsistent is THE combined DB+file recipient
@@ -1119,25 +1128,10 @@ func blastWatcherSuppressedSandwich(ctx context.Context, st *store.Store,
 		if err != nil || unresolved {
 			return unresolved, err
 		}
-		if verdict.unliftable {
-			return true, nil
-		}
-		if verdict.liftableAt.IsZero() {
-			return false, nil
-		}
 		// File STOP stands unless strictly newer consent on a
-		// resolved/trusted phone form (same rule as
-		// blastFileOptedOut).
-		for _, k := range verdict.consentPhones {
-			optedInAt, err := st.LatestBlastOptInAt(ctx, tenantID, k)
-			if err != nil {
-				return false, err
-			}
-			if optedInAt.After(verdict.liftableAt) {
-				return false, nil
-			}
-		}
-		return true, nil
+		// resolved/trusted phone form (same blaststop decision
+		// as blastFileOptedOut).
+		return blastFileVerdictOptedOut(ctx, st, tenantID, verdict)
 	}
 	if suppressed, err := fileSide(); err != nil || suppressed {
 		return suppressed, err

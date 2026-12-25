@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/blaststop"
 )
 
 // Round 3 (Instinct on #262): canonical recipient identity, server
@@ -539,16 +541,16 @@ func blastLatestStopTx(ctx context.Context, ex blastQuerier, tenantID string, ke
 	if err != nil {
 		return time.Time{}, err
 	}
-	var latest int64
+	// Latest instant wins (blaststop core): a redelivered or
+	// late-arriving old STOP never moves it backwards. A
+	// non-positive stored instant carries no timing evidence.
+	var latest time.Time
 	for _, row := range rows {
-		if keySet[row.key] && row.at > latest {
-			latest = row.at
+		if keySet[row.key] && row.at > 0 {
+			latest = blaststop.LatestInstant(latest, fromUnix(row.at))
 		}
 	}
-	if latest == 0 {
-		return time.Time{}, nil
-	}
-	return fromUnix(latest), nil
+	return latest, nil
 }
 
 // BlastLatestStopTimes returns, per phone, the latest STOP instant
@@ -605,9 +607,7 @@ func (s *Store) BlastLatestStopTimes(ctx context.Context, tenantID string, phone
 			if !ok {
 				continue
 			}
-			if t := fromUnix(at); t.After(out[ph]) {
-				out[ph] = t
-			}
+			out[ph] = blaststop.LatestInstant(out[ph], fromUnix(at))
 			if !resolved[k] || ambiguous {
 				unliftable[ph] = true
 			}

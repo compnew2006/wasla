@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/blaststop"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/store"
 )
 
@@ -1042,9 +1043,9 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 	}
 	mergeFileVerdicts := func(liftable map[string]time.Time, unliftable map[string]bool) {
 		for phone, at := range liftable {
-			if at.After(lastStops[phone]) {
-				lastStops[phone] = at
-			}
+			// DB and file STOPs merge by latest instant; an
+			// old file STOP never moves it backwards.
+			lastStops[phone] = blaststop.LatestInstant(lastStops[phone], at)
 		}
 		for phone := range unliftable {
 			unliftableStops[phone] = true
@@ -1092,14 +1093,14 @@ func (s *BlastService) analyzeBlastRowsSnapshot(ctx context.Context, tenantID st
 			continue
 		}
 		switch {
-		case unliftableStops[row.Phone]:
+		case blaststop.Suppressed(
+			[]blaststop.Stop{{At: lastStops[row.Phone], IdentityProven: !unliftableStops[row.Phone]}},
+			[]blaststop.OptIn{{At: row.OptInAt, IdentityProven: true}}):
 			// STOP reachable only via an unproven link: the
 			// attestation on this candidate number cannot lift
 			// it until the identity is re-proven (round 15).
-			row.Reason = "opted_out"
-		case !lastStops[row.Phone].IsZero() && !row.OptInAt.After(lastStops[row.Phone]):
-			// Last STOP at/after the opt-in attestation wins; only a
-			// strictly newer attestation re-opens.
+			// Otherwise the last STOP at/after the attestation
+			// wins; only a strictly newer attestation re-opens.
 			row.Reason = "opted_out"
 		case blocked[row.Phone]:
 			row.Reason = "blocked"
@@ -1855,17 +1856,18 @@ func (s *BlastService) RemoveOptOutWithState(ctx context.Context, actor *store.S
 		return &BlastOptOutRemoval{StillSuppressed: true}, ErrBlastOptOutStillSuppressed
 	}
 	if !verdict.liftableAt.IsZero() {
-		liftable := false
+		var optIns []blaststop.OptIn
 		for _, k := range verdict.consentPhones {
 			optedInAt, err := s.st.LatestBlastOptInAt(ctx, tenantID, k)
 			if err != nil {
 				return nil, err
 			}
-			if optedInAt.After(verdict.liftableAt) {
-				liftable = true
-			}
+			optIns = append(optIns, blaststop.OptIn{At: optedInAt, IdentityProven: true})
 		}
-		if !liftable {
+		// The file STOP stands unless strictly newer proven
+		// consent lifts it (blaststop decision core).
+		if blaststop.Suppressed(
+			[]blaststop.Stop{{At: verdict.liftableAt, IdentityProven: true}}, optIns) {
 			return nil, ErrBlastOptOutRemovalRefused
 		}
 	}
