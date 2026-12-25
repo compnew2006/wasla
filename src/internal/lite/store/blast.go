@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/blaststop"
 )
 
 // Restricted Blast persistence (migration 021). Every row is
@@ -1201,7 +1203,10 @@ func (s *Store) DeleteBlastOptOutWithState(ctx context.Context, tenantID, phone 
 		if err != nil {
 			return err
 		}
-		if !found || optedInAt <= unix(lastStop) {
+		// Consent recorded on a resolved (proven) phone form
+		// lifts only when strictly newer than the latest STOP
+		// (blaststop decision core; equality refuses).
+		if !blaststop.ConsentLiftsStop(fromUnix(optedInAt), lastStop, found, true) {
 			return ErrBlastOptOutRemovalRefused
 		}
 		// Round 16 mixed state: a STOP on a full-only
@@ -2152,13 +2157,15 @@ SELECT blast_enabled, blast_daily_cap_per_device, blast_daily_cap_tenant,
 	// File-outbox STOP merged with the DB state (round 4): the
 	// same last-STOP-wins timing rule — a file STOP at/after the
 	// recipient's opt-in attestation blocks even when its DB
-	// replay has not landed.
-	if fileStopUnliftable {
-		// Round 15: file STOP reachable only via an unproven
-		// link — the recipient's newer opt-in cannot lift it.
-		return "opted_out", planDevice, planTenant, nil
-	}
-	if !fileStopAt.IsZero() && !recipient.OptInAt.After(fileStopAt) {
+	// replay has not landed. Round 15: a file STOP reachable
+	// only via an unproven link (fileStopUnliftable) blocks
+	// regardless of the recipient's newer opt-in. Both halves
+	// are the blaststop decision core over the classified file
+	// STOP and the recipient's attestation.
+	if blaststop.Suppressed(
+		[]blaststop.Stop{{At: fileStopAt, IdentityProven: !fileStopUnliftable}},
+		[]blaststop.OptIn{{At: recipient.OptInAt, IdentityProven: true}},
+	) {
 		return "opted_out", planDevice, planTenant, nil
 	}
 	optedOut, err := blastOptedOutTx(ctx, ex, campaign.TenantID, recipient.Phone, recipient.JID, recipient.OptInAt)
@@ -2430,13 +2437,6 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 	if len(full) == 0 {
 		return false, nil
 	}
-	lastStop, err := blastLatestStopTx(ctx, ex, tenantID, full)
-	if err != nil {
-		return false, err
-	}
-	if lastStop.IsZero() {
-		return false, nil
-	}
 	// Round 15: consent transfers only across a proven,
 	// unambiguous identity. A STOP naming a key reachable only
 	// through an unproven/ambiguous link blocks regardless of
@@ -2447,7 +2447,9 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 	// (history-only after a newer-consent supersede, ambiguity
 	// learned after the drain) — the tombstone is re-evaluated
 	// under the current link state and consent stops lifting
-	// it until the ambiguity clears.
+	// it until the ambiguity clears. Classification happens
+	// here; the timing/identity decision itself is the
+	// blaststop core shared with every other suppression path.
 	resolvedSet := map[string]bool{}
 	for _, k := range resolved {
 		resolvedSet[k] = true
@@ -2461,10 +2463,27 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 	for _, k := range full {
 		fullSet[k] = true
 	}
+	var stops []blaststop.Stop
 	for _, row := range stopRows {
-		if fullSet[row.key] && (!resolvedSet[row.key] || ambiguous) {
-			return true, nil
+		if !fullSet[row.key] {
+			continue
 		}
+		// A non-positive stored instant carries no timing
+		// evidence (legacy/corrupt row): it neither sets the
+		// latest STOP nor blocks on its own, exactly as the
+		// previous latest-stop scan treated it. It still
+		// counts as an unproven STOP beside a real one.
+		var at time.Time
+		if row.at > 0 {
+			at = fromUnix(row.at)
+		}
+		stops = append(stops, blaststop.Stop{
+			At:             at,
+			IdentityProven: resolvedSet[row.key] && !ambiguous,
+		})
+	}
+	if blaststop.LatestStopAt(stops).IsZero() {
+		return false, nil
 	}
 	if optInAt.IsZero() {
 		// Latest recorded consent for a RESOLVED phone form of
@@ -2477,8 +2496,9 @@ func blastOptedOutTx(ctx context.Context, ex blastQuerier, tenantID, phone, jid 
 			optInAt = fromUnix(latest)
 		}
 	}
-	// Last STOP wins unless consent is strictly newer.
-	return !optInAt.After(lastStop), nil
+	// Last STOP wins unless proven consent is strictly newer.
+	return blaststop.Suppressed(stops,
+		[]blaststop.OptIn{{At: optInAt, IdentityProven: true}}), nil
 }
 
 // IsBlastOptedOutForRecipient is blastOptedOutTx for callers
@@ -2796,18 +2816,17 @@ WHERE tenant_id = ? AND phone_key = ?`, tenantID, phoneKey).
 			// supersedes, either form (see WithoutSupersede).
 		} else if err != nil {
 			return err
-		} else if found {
-			optedIn := sql.NullInt64{Int64: latest, Valid: true}
-			if optedIn.Int64 > stopped {
-				return insertBlastAuditTx(ctx, tx, BlastAuditEntry{
-					TenantID: tenantID, ActorUserID: 0, Action: "opt_out_superseded",
-					DeviceID: deviceID,
-					Detail: map[string]any{"phone": phoneKey, "source": "inbound_keyword",
-						"keyword": keyword, "stopped_at": unixTime(stopped),
-						"opted_in_at": unixTime(optedIn.Int64)},
-					CreatedAt: now,
-				})
-			}
+		} else if blaststop.ConsentLiftsStop(fromUnix(latest), fromUnix(stopped), found, true) {
+			// Strictly newer consent on a resolved (proven)
+			// phone form supersedes; equality finalizes.
+			return insertBlastAuditTx(ctx, tx, BlastAuditEntry{
+				TenantID: tenantID, ActorUserID: 0, Action: "opt_out_superseded",
+				DeviceID: deviceID,
+				Detail: map[string]any{"phone": phoneKey, "source": "inbound_keyword",
+					"keyword": keyword, "stopped_at": unixTime(stopped),
+					"opted_in_at": unixTime(latest)},
+				CreatedAt: now,
+			})
 		}
 		// Round 14: scope unions even when a newer opt-out row
 		// already stands (its timing/fields win; this STOP's

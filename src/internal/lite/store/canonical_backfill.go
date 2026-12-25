@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"strings"
+
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/blaststop"
 )
 
 // Round 13 (Instinct on #275, blocker 2): migration 025
@@ -232,14 +234,17 @@ func backfillKeyedRows(tx *sql.Tx, table, keyCol, stampCol string, columns []str
 
 // unionStopScope unions STOP device scopes: any tenant-wide
 // (”) scope, or more than one distinct device scope, unions to
-// tenant-wide ”; a single device scope stays itself.
+// tenant-wide ”; a single device scope stays itself. The union
+// itself is the blaststop core the runtime SQL scope merges
+// are conformance-tested against, so migration and runtime
+// merges can never disagree on narrowing.
 func unionStopScope(scopes map[[2]string]bool) (string, string) {
-	if len(scopes) == 1 {
-		for scope := range scopes {
-			return scope[0], scope[1]
-		}
+	list := make([]blaststop.Scope, 0, len(scopes))
+	for scope := range scopes {
+		list = append(list, blaststop.Scope{DeviceID: scope[0], ConnectionID: scope[1]})
 	}
-	return "", ""
+	merged := blaststop.MergeScopes(list)
+	return merged.DeviceID, merged.ConnectionID
 }
 
 func asInt64(v any) int64 {
