@@ -212,6 +212,8 @@ func (e *loadEnv) runPermissionMatrix() {
 		{Key: "accounts:write", Method: "PATCH", Path: "/api/devices/" + dev + "/alias" + connQ,
 			Body: map[string]any{"alias": "Load Line 0 renamed"}},
 		{Key: "accounts:assign", Method: "GET", Path: "/api/users/assignable-accounts"},
+		{Key: "accounts:privacy", Method: "POST", Path: "/api/devices/" + dev + "/user/privacy" + connQ,
+			Body: map[string]any{"setting": "last_seen", "value": "contacts"}},
 		{Key: "misc:status.read", Method: "GET", Path: "/api/misc/statuses"},
 		{Key: "misc:channels.manage", Method: "GET", Path: "/api/devices/" + dev + "/newsletters" + connQ},
 		{Key: "misc:calls.reject", Method: "POST", Path: "/api/devices/" + dev + "/call/reject" + connQ,

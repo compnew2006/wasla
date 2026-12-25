@@ -28,7 +28,7 @@ func TestMigration002CreatesAuthTables(t *testing.T) {
 
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 30, version)
+	require.Equal(t, 31, version)
 
 	// System roles are seeded by the migration (Lite rbac.ts).
 	admin, err := st.GetRoleBySlug(ctx, "admin")

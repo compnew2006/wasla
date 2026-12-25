@@ -123,6 +123,8 @@ type stubPrivacyUser struct {
 	avatarFilename string
 	removeCalls    int
 	avatarBytes    []byte
+	privacyReq     domainUser.ChangePrivacySettingRequest
+	lidReq         domainUser.LIDRequest
 }
 
 func (s *stubPrivacyUser) gate() error {
@@ -147,6 +149,26 @@ func (s *stubPrivacyUser) MyPrivacySetting(_ context.Context) (domainUser.MyPriv
 		GroupAdd: "contacts", LastSeen: "contacts", Status: "all",
 		Profile: "contacts", ReadReceipts: "all",
 	}, nil
+}
+
+func (s *stubPrivacyUser) ChangePrivacySetting(_ context.Context, req domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error) {
+	if err := s.gate(); err != nil {
+		return domainUser.MyPrivacySettingResponse{}, err
+	}
+	s.privacyReq = req
+	resp, _ := s.MyPrivacySetting(context.Background())
+	if req.Setting == "last_seen" {
+		resp.LastSeen = req.Value
+	}
+	return resp, nil
+}
+
+func (s *stubPrivacyUser) LID(_ context.Context, req domainUser.LIDRequest) (domainUser.LIDResponse, error) {
+	if err := s.gate(); err != nil {
+		return domainUser.LIDResponse{}, err
+	}
+	s.lidReq = req
+	return domainUser.LIDResponse{LID: "123456789012345@lid", PN: "3333333333@s.whatsapp.net"}, nil
 }
 
 func (s *stubPrivacyUser) MyListContacts(_ context.Context, _ pagination.Request) (domainUser.MyListContactsResponse, error) {
@@ -270,9 +292,28 @@ func TestAccountPrivacyRoute(t *testing.T) {
 		require.Equal(t, "all", results["read_receipts"])
 	}
 
+	status, body, _ := doReq(t, app, "POST", "/api/devices/dev-a/user/privacy",
+		map[string]any{"setting": "last_seen", "value": "none"}, token)
+	require.Equal(t, http.StatusOK, status, "%v", body)
+	results, _ := body["results"].(map[string]any)
+	require.Equal(t, "none", results["last_seen"])
+
+	status, body, _ = doReq(t, app, "GET", "/api/devices/dev-a/user/lid?phone=3333333333", nil, token)
+	require.Equal(t, http.StatusOK, status, "%v", body)
+	results, _ = body["results"].(map[string]any)
+	require.Equal(t, "123456789012345@lid", results["lid"])
+	require.Equal(t, "3333333333@s.whatsapp.net", results["pn"])
+
+	// accounts:write alone does not gain privacy changes.
+	writer := mustLimitedToken(t, app, st, token, "Privacy Writer", "privacy-writer",
+		[]string{"accounts:read", "accounts:write"})
+	status, body, _ = doReq(t, app, "POST", "/api/devices/dev-a/user/privacy",
+		map[string]any{"setting": "last_seen", "value": "all"}, writer)
+	require.Equal(t, http.StatusForbidden, status, "%v", body)
+
 	// Missing accounts:read → 403 at the gate.
 	limited := mustLimitedToken(t, app, st, token, "No Accounts", "privacy-limited", []string{"notes:read"})
-	status, body, _ := doReq(t, app, "GET", "/api/devices/dev-a/user/privacy", nil, limited)
+	status, body, _ = doReq(t, app, "GET", "/api/devices/dev-a/user/privacy", nil, limited)
 	require.Equal(t, http.StatusForbidden, status, "%v", body)
 	require.Equal(t, "FORBIDDEN", body["code"])
 

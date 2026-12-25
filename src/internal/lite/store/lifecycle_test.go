@@ -18,7 +18,7 @@ func TestMigration010CreatesLifecycleTables(t *testing.T) {
 
 	version, err := st.SchemaVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 30, version)
+	require.Equal(t, 31, version)
 
 	// The tenant + a real user are needed for the tenant_id and
 	// created_by_id / rated_user_id FKs.

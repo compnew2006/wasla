@@ -75,6 +75,8 @@ type LiteCallUsecase interface {
 type LiteUserUsecase interface {
 	MyListNewsletter(ctx context.Context, req pagination.Request) (domainUser.MyListNewsletterResponse, error)
 	MyPrivacySetting(ctx context.Context) (domainUser.MyPrivacySettingResponse, error)
+	ChangePrivacySetting(ctx context.Context, req domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error)
+	LID(ctx context.Context, req domainUser.LIDRequest) (domainUser.LIDResponse, error)
 	MyListContacts(ctx context.Context, req pagination.Request) (domainUser.MyListContactsResponse, error)
 	ChangePushName(ctx context.Context, req domainUser.ChangePushNameRequest) error
 	ChangeAbout(ctx context.Context, req domainUser.ChangeAboutRequest) error
@@ -297,6 +299,96 @@ func (s *MiscService) AccountPrivacy(ctx context.Context, actor *store.SessionUs
 	}
 	var resp domainUser.MyPrivacySettingResponse
 	if err := target.Client.FetchForDevice(ctx, http.MethodGet, "/user/my/privacy", nil, nil, &resp, target.GatewayID); err != nil {
+		return nil, gatewayDeviceNotReadyOr(err)
+	}
+	return &resp, nil
+}
+
+// privacySettingValues mirrors upstream's accepted setting/value
+// pairs so Lite refuses an invalid change locally (localized 400)
+// instead of forwarding a doomed request to WhatsApp.
+var privacySettingValues = map[string]map[string]bool{
+	"group_add":     {"all": true, "contacts": true, "contact_blacklist": true, "none": true},
+	"last_seen":     {"all": true, "contacts": true, "contact_blacklist": true, "none": true},
+	"status":        {"all": true, "contacts": true, "contact_blacklist": true, "none": true},
+	"profile":       {"all": true, "contacts": true, "contact_blacklist": true, "none": true},
+	"read_receipts": {"all": true, "none": true},
+	"online":        {"all": true, "match_last_seen": true},
+	"call_add":      {"all": true, "known": true},
+	"messages":      {"all": true, "contacts": true},
+	"defense":       {"on_standard": true, "off": true},
+	"stickers":      {"contacts": true, "contact_allowlist": true, "none": true},
+}
+
+// ChangeAccountPrivacy changes one WhatsApp privacy setting and
+// returns the full resulting settings. The route gate is the
+// explicit accounts:privacy permission (not accounts:write): the
+// seeded manager/agent/custom roles do not gain it implicitly.
+func (s *MiscService) ChangeAccountPrivacy(ctx context.Context, actor *store.SessionUser, deviceID, connectionID, setting, value string) (*domainUser.MyPrivacySettingResponse, error) {
+	setting = strings.TrimSpace(setting)
+	value = strings.TrimSpace(value)
+	if !privacySettingValues[setting][value] {
+		return nil, accountValidation(ctx, "إعداد الخصوصية أو قيمته غير صالحة", "Invalid privacy setting or value")
+	}
+	target, err := s.resolveAccountDevice(ctx, actor, deviceID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	req := domainUser.ChangePrivacySettingRequest{Setting: setting, Value: value}
+	if target.Embedded {
+		if s.lister == nil {
+			return nil, ErrUnavailable
+		}
+		devCtx, err := s.embeddedUserCtx(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := callEmbeddedUser(func() (domainUser.MyPrivacySettingResponse, error) {
+			return s.lister.ChangePrivacySetting(devCtx, req)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &resp, nil
+	}
+	var resp domainUser.MyPrivacySettingResponse
+	if err := target.Client.FetchForDevice(ctx, http.MethodPost, "/user/my/privacy", nil,
+		map[string]any{"setting": setting, "value": value}, &resp, target.GatewayID); err != nil {
+		return nil, gatewayDeviceNotReadyOr(err)
+	}
+	return &resp, nil
+}
+
+// LookupAccountLID resolves a phone number, phone JID or LID to the
+// contact's LID + phone JID pair on one granted device. Tenancy and
+// the device grant resolve first, so another tenant's device is a
+// 404 and an ungranted device is a 403 before any lookup runs.
+func (s *MiscService) LookupAccountLID(ctx context.Context, actor *store.SessionUser, deviceID, connectionID, rawPhone string) (*domainUser.LIDResponse, error) {
+	phone, err := lookupPhone(ctx, rawPhone, "الرقم أو المعرّف مطلوب", "Phone number or ID is required", true)
+	if err != nil {
+		return nil, err
+	}
+	target, err := s.resolveAccountDevice(ctx, actor, deviceID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	var resp domainUser.LIDResponse
+	if target.Embedded {
+		if s.lister == nil {
+			return nil, ErrUnavailable
+		}
+		devCtx, err := s.embeddedUserCtx(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		resp, err = callEmbeddedUser(func() (domainUser.LIDResponse, error) {
+			return s.lister.LID(devCtx, domainUser.LIDRequest{Phone: phone})
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else if err := target.Client.FetchForDevice(ctx, http.MethodGet, "/user/lid",
+		map[string]string{"phone": phone}, nil, &resp, target.GatewayID); err != nil {
 		return nil, gatewayDeviceNotReadyOr(err)
 	}
 	return &resp, nil

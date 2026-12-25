@@ -2765,3 +2765,27 @@ A targeted local rerun of the three timed-out packages was stopped
 after ~10m wall with ~9s CPU each (disk-starved by the parallel
 million rerun); it produced no result either way and was not
 allowed to keep competing with that work.
+
+## 70. Lite account privacy change + LID lookup (2026-12-25, owner order)
+
+Owner chose building all post-v10.9.0 GOWA additions in Lite. This
+backend slice covers the account tools; recording presence and video
+notes are the following slice, and the UI/pin follows both.
+
+- `POST /api/devices/:deviceId/user/privacy` changes one setting and
+  returns all settings, embedded via the GOWA user usecase and remote
+  via `POST /user/my/privacy`. Setting/value pairs are validated in
+  Lite against upstream's accepted sets before device access.
+- New explicit permission `accounts:privacy` (catalog 33 keys).
+  Migration 031 grants it only to the seeded tenant-admin role;
+  manager (25), agent (12), and existing custom `accounts:write`
+  roles do not gain it implicitly. A tenant admin may grant it
+  deliberately through a custom role. Privacy reading stays
+  `accounts:read`.
+- `GET /api/devices/:deviceId/user/lid?phone=...` returns `{lid,pn}`,
+  embedded via the user usecase and remote via `GET /user/lid`.
+  Tenancy resolves first (cross-tenant 404), then the device grant
+  (403), exactly like the sibling account lookups.
+- D30 clean: backend changes stay in `src/internal/lite/*` plus docs.
+  Blast locked/default-off. No deploy/release/real numbers; live
+  privacy change and LID lookup on a paired device still owed.
