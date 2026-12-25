@@ -70,6 +70,7 @@ func RegisterSendRoutes(r fiber.Router, svc *service.SendService) {
 				Filename: fh.Filename,
 				MIMEType: mediaUploadMIME(c, fh),
 				Caption:  strings.TrimSpace(c.FormValue("caption")),
+				AsNote:   c.FormValue("as_note") == "true",
 			}, strings.TrimSpace(c.FormValue("idempotency_key")),
 			c.FormValue("skip_agent_signature") == "true")
 		if err != nil {
@@ -83,6 +84,20 @@ func RegisterSendRoutes(r fiber.Router, svc *service.SendService) {
 		return c.JSON(fiber.Map{"code": code, "message": "ok", "results": fiber.Map{
 			"message_id": res.MessageID, "status": res.Status,
 		}})
+	})
+
+	r.Post("/unified/chats/:deviceId/:jid/presence", service.RequirePermission("chats", "write"), func(c fiber.Ctx) error {
+		var body struct {
+			Action string `json:"action"`
+		}
+		if err := decodeJSON(c, &body); err != nil {
+			return writeError(c, err)
+		}
+		if err := svc.SendChatPresence(c.Context(), service.SessionUserFromLocals(c).User.ID,
+			decodedParam(c, "deviceId"), decodedParam(c, "jid"), requestConnectionID(c), body.Action); err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "ok", "results": fiber.Map{"action": body.Action}})
 	})
 
 	r.Post("/unified/chats/:deviceId/:jid/send-link", service.RequirePermission("chats", "write"), func(c fiber.Ctx) error {

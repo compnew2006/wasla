@@ -33,15 +33,18 @@ import (
 // real, so idempotency + the cached-message write are exercised.
 
 type handlerFakeSender struct {
-	textCalls  int
-	imageCalls int
-	videoCalls int
-	audioCalls int
-	fileCalls  int
-	pollCalls  int
-	linkCalls  int
-	nextID     string
-	timeout    bool
+	textCalls          int
+	imageCalls         int
+	videoCalls         int
+	audioCalls         int
+	fileCalls          int
+	pollCalls          int
+	linkCalls          int
+	presenceCalls      int
+	lastPresenceAction string
+	lastVideoAsNote    bool
+	nextID             string
+	timeout            bool
 }
 
 func (f *handlerFakeSender) SendText(_ context.Context, _ domainSend.MessageRequest) (domainSend.GenericResponse, error) {
@@ -62,8 +65,9 @@ func (f *handlerFakeSender) SendFile(_ context.Context, _ domainSend.FileRequest
 	return domainSend.GenericResponse{MessageID: f.nextID, Status: "Message sent"}, nil
 }
 
-func (f *handlerFakeSender) SendVideo(_ context.Context, _ domainSend.VideoRequest) (domainSend.GenericResponse, error) {
+func (f *handlerFakeSender) SendVideo(_ context.Context, req domainSend.VideoRequest) (domainSend.GenericResponse, error) {
 	f.videoCalls++
+	f.lastVideoAsNote = req.AsNote
 	return domainSend.GenericResponse{MessageID: f.nextID, Status: "Message sent"}, nil
 }
 
@@ -80,6 +84,12 @@ func (f *handlerFakeSender) SendPoll(_ context.Context, _ domainSend.PollRequest
 func (f *handlerFakeSender) SendLink(_ context.Context, _ domainSend.LinkRequest) (domainSend.GenericResponse, error) {
 	f.linkCalls++
 	return domainSend.GenericResponse{MessageID: f.nextID, Status: "Message sent"}, nil
+}
+
+func (f *handlerFakeSender) SendChatPresence(_ context.Context, req domainSend.ChatPresenceRequest) (domainSend.GenericResponse, error) {
+	f.presenceCalls++
+	f.lastPresenceAction = req.Action
+	return domainSend.GenericResponse{Status: "ok"}, nil
 }
 
 func (f *handlerFakeSender) SendForward(_ context.Context, req domainSend.ForwardRequest) (domainSend.GenericResponse, error) {
@@ -448,4 +458,41 @@ func TestSendLinkInvalidJSONHTTP(t *testing.T) {
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	require.Zero(t, sender.linkCalls)
+}
+
+func TestPresenceAndVideoNoteHTTP(t *testing.T) {
+	_, _, _, sender, app, tokenA, tokenB := seedSendEnv(t)
+	path := "/api/unified/chats/" + hInboxDevA + "/" + hInboxChatA1 + "/presence"
+	status, body, _ := doReq(t, app, "POST", path, map[string]any{"action": "recording"}, tokenA)
+	require.Equal(t, http.StatusOK, status, "body: %v", body)
+	require.Equal(t, 1, sender.presenceCalls)
+	require.Equal(t, "recording", sender.lastPresenceAction)
+	// Cross-tenant: 404, no dispatch.
+	status, _, _ = doReq(t, app, "POST", path, map[string]any{"action": "recording"}, tokenB)
+	require.Equal(t, http.StatusNotFound, status)
+	require.Equal(t, 1, sender.presenceCalls)
+	// Invalid action: 400.
+	status, _, _ = doReq(t, app, "POST", path, map[string]any{"action": "dancing"}, tokenA)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, 1, sender.presenceCalls)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("file", "note.mp4")
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("fake-mp4-bytes"))
+	require.NoError(t, err)
+	require.NoError(t, mw.WriteField("as_note", "true"))
+	require.NoError(t, mw.WriteField("idempotency_key", "key-note"))
+	require.NoError(t, mw.Close())
+	req := httptest.NewRequest("POST",
+		"/api/unified/chats/"+hInboxDevA+"/"+hInboxChatA1+"/send-media", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+tokenA)
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, 1, sender.videoCalls)
+	require.True(t, sender.lastVideoAsNote)
 }

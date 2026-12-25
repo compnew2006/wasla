@@ -201,6 +201,11 @@ func (s *countingSender) SendLink(_ context.Context, _ domainSend.LinkRequest) (
 	return domainSend.GenericResponse{MessageID: s.next("link"), Status: "Message sent"}, nil
 }
 
+func (s *countingSender) SendChatPresence(_ context.Context, _ domainSend.ChatPresenceRequest) (domainSend.GenericResponse, error) {
+	s.otherCalls.Add(1)
+	return domainSend.GenericResponse{Status: "ok"}, nil
+}
+
 type countingMessenger struct{ calls atomic.Int64 }
 
 func (m *countingMessenger) ReactMessage(_ context.Context, _ domainMessage.ReactionRequest) (domainMessage.GenericResponse, error) {

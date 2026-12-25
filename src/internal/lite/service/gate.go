@@ -280,6 +280,7 @@ var routeGateTable = []RouteGate{
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send-link", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/send-media", Kind: GatePermission, Keys: []string{"chats:write"}},
+	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/presence", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/messages/:messageId/reaction", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/poll", Kind: GatePermission, Keys: []string{"chats:write"}},
 	{Method: "POST", Pattern: "/api/unified/chats/:deviceId/:jid/messages/:messageId/poll-vote", Kind: GatePermission, Keys: []string{"chats:write"}},

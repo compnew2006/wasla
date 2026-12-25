@@ -52,24 +52,27 @@ func sizedBytes(n int, b byte) []byte { return bytes.Repeat([]byte{b}, n) }
 // inbox-message-send.ts (Task 0.4/R1 idempotency) and the PR5 inbox env.
 
 type fakeSender struct {
-	mu           sync.Mutex
-	textCalls    int
-	lastText     domainSend.MessageRequest
-	texts        []string // every dispatched text, in call order
-	mediaKind    string   // image | video | audio | file
-	lastCaption  string
-	mediaCalls   int
-	forwardCalls int
-	pollCalls    int
-	lastPoll     domainSend.PollRequest
-	linkCalls    int
-	lastLink     domainSend.LinkRequest
-	lastForward  domainSend.ForwardRequest
-	err          error
-	timeout      bool
-	nextID       string
-	panicWith    any           // when set, SendText panics with this value
-	delay        time.Duration // quota-race tests: widen check→account window
+	mu            sync.Mutex
+	textCalls     int
+	lastText      domainSend.MessageRequest
+	texts         []string // every dispatched text, in call order
+	mediaKind     string   // image | video | audio | file
+	lastCaption   string
+	mediaCalls    int
+	forwardCalls  int
+	pollCalls     int
+	lastPoll      domainSend.PollRequest
+	linkCalls     int
+	lastLink      domainSend.LinkRequest
+	presenceCalls int
+	lastPresence  domainSend.ChatPresenceRequest
+	lastVideo     domainSend.VideoRequest
+	lastForward   domainSend.ForwardRequest
+	err           error
+	timeout       bool
+	nextID        string
+	panicWith     any           // when set, SendText panics with this value
+	delay         time.Duration // quota-race tests: widen check→account window
 }
 
 func (f *fakeSender) SendText(_ context.Context, req domainSend.MessageRequest) (domainSend.GenericResponse, error) {
@@ -126,6 +129,7 @@ func (f *fakeSender) SendFile(_ context.Context, req domainSend.FileRequest) (do
 func (f *fakeSender) SendVideo(_ context.Context, req domainSend.VideoRequest) (domainSend.GenericResponse, error) {
 	f.mu.Lock()
 	f.lastCaption = req.Caption
+	f.lastVideo = req
 	f.mu.Unlock()
 	return f.sendMedia("video")
 }
@@ -172,6 +176,17 @@ func (f *fakeSender) SendLink(_ context.Context, req domainSend.LinkRequest) (do
 		return domainSend.GenericResponse{}, f.err
 	}
 	return domainSend.GenericResponse{MessageID: "3EB0LINK", Status: "sent"}, nil
+}
+
+func (f *fakeSender) SendChatPresence(_ context.Context, req domainSend.ChatPresenceRequest) (domainSend.GenericResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.presenceCalls++
+	f.lastPresence = req
+	if f.err != nil {
+		return domainSend.GenericResponse{}, f.err
+	}
+	return domainSend.GenericResponse{Status: "ok"}, nil
 }
 
 func (f *fakeSender) calls() (text, media, forward int) {
