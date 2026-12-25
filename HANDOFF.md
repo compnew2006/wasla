@@ -2789,3 +2789,29 @@ notes are the following slice, and the UI/pin follows both.
 - D30 clean: backend changes stay in `src/internal/lite/*` plus docs.
   Blast locked/default-off. No deploy/release/real numbers; live
   privacy change and LID lookup on a paired device still owed.
+
+## 71. Lite recording presence + round video notes (2026-12-25, owner order)
+
+Second backend slice of the all-new-GOWA-in-Lite order (§70 was
+account tools); UI/pin follows.
+
+- `POST /api/unified/chats/:deviceId/:jid/presence` with
+  `{action: start|recording|stop}`, gated by `chats:write`.
+  Starting presence runs the same device-grant, `chats:create`
+  (never-contacted chat), embedded-chat, and inbox-policy checks as
+  a user send; `stop` needs only the grant so a stale indicator can
+  always clear. Embedded via the GOWA send usecase, remote via
+  `POST /send/chat-presence`. Presence is not a message: no
+  idempotency claim, cache row, quota, or agent signature.
+  Newsletter/status targets are refused by the unsuitable-chat gate.
+- `send-media` accepts `as_note=true`: video-only, no caption
+  (validated against the sniffed MIME before the idempotency
+  claim), bound into the idempotency content hash so the same file
+  with/without the flag cannot replay as one send. Embedded sets
+  `VideoRequest.AsNote`; remote sends multipart `as_note=true` with
+  no caption field. Cached as a normal video row with empty content;
+  no caption is invented by the agent signature.
+- D30 clean: backend changes stay in `src/internal/lite/*` plus
+  docs. Blast locked/default-off. No deploy/release/real numbers;
+  live recording presence and video-note delivery on a paired
+  device still owed.

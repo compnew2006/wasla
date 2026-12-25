@@ -157,6 +157,7 @@ type LiteSender interface {
 	SendForward(ctx context.Context, req domainSend.ForwardRequest) (domainSend.GenericResponse, error)
 	SendPoll(ctx context.Context, req domainSend.PollRequest) (domainSend.GenericResponse, error)
 	SendLink(ctx context.Context, req domainSend.LinkRequest) (domainSend.GenericResponse, error)
+	SendChatPresence(ctx context.Context, req domainSend.ChatPresenceRequest) (domainSend.GenericResponse, error)
 }
 
 // LiteMessenger is the GOWA message usecase surface this service needs.
@@ -193,6 +194,9 @@ type MediaUpload struct {
 	Filename string
 	MIMEType string
 	Caption  string
+	// AsNote sends a video as a round WhatsApp video note. It is
+	// video-only and cannot carry a caption (upstream validation).
+	AsNote bool
 }
 
 // SendService sends on behalf of one tenant's devices.
@@ -624,6 +628,9 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 		actualMIME = sniffedMIME
 	}
 	upload.MIMEType = actualMIME // final gateway MIME, bound below
+	if upload.AsNote && (mediaKindFor(actualMIME) != "video" || strings.TrimSpace(upload.Caption) != "") {
+		return SendResult{}, &ValidationError{Msg: "video note requires a video file without a caption"}
+	}
 	if upload.File.Header == nil {
 		upload.File.Header = make(textproto.MIMEHeader)
 	}
@@ -631,6 +638,9 @@ func (s *SendService) SendMediaOpts(ctx context.Context, userID int64, deviceID,
 	hashParts := []string{upload.Filename, actualMIME, mediaKindFor(actualMIME), upload.Caption, fmt.Sprint(size), fileHash}
 	if skipSignature {
 		hashParts = append(hashParts, "skip-agent-signature")
+	}
+	if upload.AsNote {
+		hashParts = append(hashParts, "as-note")
 	}
 	meta := store.IdempotencyMeta{UserID: userID, DeviceID: target.StorageID, ChatJID: chatJID, ConnectionID: target.ConnectionID, Kind: "media",
 		ContentHash: pollContentHash(hashParts...)}
@@ -730,7 +740,7 @@ func (s *SendService) sendMediaEmbedded(ctx context.Context, chatJID, kind strin
 	case "video":
 		resp, err := s.sender.SendVideo(ctx, domainSend.VideoRequest{
 			BaseRequest: domainSend.BaseRequest{Phone: phone},
-			Caption:     upload.Caption, Video: upload.File,
+			Caption:     upload.Caption, Video: upload.File, AsNote: upload.AsNote,
 		})
 		return resp.MessageID, err
 	case "audio":
@@ -757,7 +767,11 @@ func (s *SendService) sendMediaRemote(ctx context.Context, target *ResolvedDevic
 		fields["caption"] = upload.Caption
 	case "video":
 		path, field = "/send/video", "video"
-		fields["caption"] = upload.Caption
+		if upload.AsNote {
+			fields["as_note"] = "true"
+		} else {
+			fields["caption"] = upload.Caption
+		}
 	case "audio":
 		path, field = "/send/audio", "audio"
 	default:
@@ -789,6 +803,56 @@ func mediaKindFor(mime string) string {
 	default:
 		return "file"
 	}
+}
+
+// SendChatPresence shows or clears WhatsApp chat presence
+// (typing/recording) for one chat. It is not a message: no
+// idempotency claim, cache row, quota, or agent signature. Starting
+// presence follows the same grant, chats:create, embedded-chat, and
+// inbox-policy checks as a user send; stopping only needs the grant
+// so a stale indicator can always be cleared.
+func (s *SendService) SendChatPresence(ctx context.Context, userID int64, deviceID, chatJID, connectionID, action string) error {
+	action = strings.TrimSpace(action)
+	if action != "start" && action != "recording" && action != "stop" {
+		return &ValidationError{Msg: "action must be start, recording or stop"}
+	}
+	tenantID, target, err := s.resolveSendTargetUser(ctx, deviceID, chatJID, connectionID)
+	if err != nil {
+		return err
+	}
+	if err := s.assertSendGrant(ctx, userID, target); err != nil {
+		return err
+	}
+	if action != "stop" {
+		if err := s.assertChatCreateAllowed(ctx, userID, tenantID, target, chatJID); err != nil {
+			return err
+		}
+		if err := s.verifyEmbeddedSendTarget(ctx, target, chatJID); err != nil {
+			return err
+		}
+		if err := s.checkSendPolicy(ctx, userID, deviceID, chatJID, connectionID); err != nil {
+			return err
+		}
+	}
+	_, err = executeSend(func() (string, error) {
+		if target.Embedded {
+			sendCtx, err := s.embeddedSendCtx(ctx, target)
+			if err != nil {
+				return "", err
+			}
+			_, err = s.sender.SendChatPresence(sendCtx, domainSend.ChatPresenceRequest{
+				BaseRequest: domainSend.BaseRequest{Phone: chatJID},
+				Phone:       chatJID,
+				Action:      action,
+			})
+			return "", err
+		}
+		var out domainSend.GenericResponse
+		err := target.Client.FetchForDevice(ctx, http.MethodPost, "/send/chat-presence", nil,
+			map[string]any{"phone": chatJID, "action": action}, &out, target.GatewayID)
+		return "", err
+	})
+	return err
 }
 
 // ReactToMessage reacts to a message (empty emoji removes the
