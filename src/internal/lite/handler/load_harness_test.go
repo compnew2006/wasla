@@ -80,6 +80,7 @@ type loadConfig struct {
 	UsersLoad   bool
 	Verify      bool
 	ReloadUsers bool
+	MixedSuffix string
 }
 
 type loadTenant struct {
@@ -359,6 +360,7 @@ func loadConfigFromEnv(t *testing.T) loadConfig {
 		UsersLoad:    os.Getenv("WASLA_LOAD_USERS_LOAD") != "0",
 		Verify:       os.Getenv("WASLA_LOAD_VERIFY") != "0",
 		ReloadUsers:  os.Getenv("WASLA_LOAD_RELOAD_USERS") != "0",
+		MixedSuffix:  os.Getenv("WASLA_LOAD_MIXED_SUFFIX"),
 	}
 	if cfg.Stage == "" {
 		cfg.Stage = "smoke"
@@ -678,6 +680,12 @@ func (e *loadEnv) reloadSeed() {
 		require.NoError(t, err)
 		require.NotEmpty(t, conns, "resume: tenant %d has no connection", i)
 		lt.ConnectionID = conns[0].ID
+		// The stored connection URL points at the seeding
+		// process's fake gateway port, dead by resume time:
+		// repoint it at this process's fake gateway, or mixed
+		// sends/reads silently fail against a dead port.
+		_, err = e.st.ExecForTest(ctx, "UPDATE gowa_connections SET url = ? WHERE id = ?", e.gateway.srv.URL, lt.ConnectionID)
+		require.NoError(t, err)
 		e.tenants = append(e.tenants, lt)
 		e.users = append(e.users, loadUser{ID: admin.ID, Tenant: i, Username: admin.Username, Token: adminToken, Role: "admin"})
 	}
