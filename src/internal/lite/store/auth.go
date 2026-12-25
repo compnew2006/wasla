@@ -88,7 +88,7 @@ var AllPermissionKeys = []string{
 	"notes:read", "notes:write", "notes:delete",
 	"schedules:read", "schedules:write", "schedules:manage",
 	"groups:read", "groups:write", "groups:manage",
-	"accounts:read", "accounts:write", "accounts:assign",
+	"accounts:read", "accounts:write", "accounts:assign", "accounts:privacy",
 	"misc:status.read", "misc:channels.manage", "misc:calls.reject",
 	"users:read", "users:write", "users:delete",
 	"roles:read", "roles:write", "roles:delete",

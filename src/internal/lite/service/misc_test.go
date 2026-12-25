@@ -78,6 +78,8 @@ type fakeAccountUser struct {
 	infoReq        domainUser.InfoRequest
 	checkReq       domainUser.CheckRequest
 	businessReq    domainUser.BusinessProfileRequest
+	privacyReq     domainUser.ChangePrivacySettingRequest
+	lidReq         domainUser.LIDRequest
 }
 
 func (f *fakeAccountUser) gate() error {
@@ -95,6 +97,29 @@ func (f *fakeAccountUser) MyPrivacySetting(_ context.Context) (domainUser.MyPriv
 		GroupAdd: "contacts", LastSeen: "contacts", Status: "all",
 		Profile: "contacts", ReadReceipts: "all",
 	}, nil
+}
+
+func (f *fakeAccountUser) ChangePrivacySetting(_ context.Context, req domainUser.ChangePrivacySettingRequest) (domainUser.MyPrivacySettingResponse, error) {
+	if err := f.gate(); err != nil {
+		return domainUser.MyPrivacySettingResponse{}, err
+	}
+	f.privacyReq = req
+	resp, _ := f.MyPrivacySetting(context.Background())
+	switch req.Setting {
+	case "last_seen":
+		resp.LastSeen = req.Value
+	case "online":
+		resp.Online = req.Value
+	}
+	return resp, nil
+}
+
+func (f *fakeAccountUser) LID(_ context.Context, req domainUser.LIDRequest) (domainUser.LIDResponse, error) {
+	if err := f.gate(); err != nil {
+		return domainUser.LIDResponse{}, err
+	}
+	f.lidReq = req
+	return domainUser.LIDResponse{LID: "123456789012345@lid", PN: "3333333333@s.whatsapp.net"}, nil
 }
 
 func (f *fakeAccountUser) MyListNewsletter(_ context.Context, _ pagination.Request) (domainUser.MyListNewsletterResponse, error) {
@@ -249,6 +274,16 @@ func TestMiscEmbeddedNewslettersAndCalls(t *testing.T) {
 		require.Equal(t, "all", priv.ReadReceipts)
 	}
 
+	changed, err := svc.ChangeAccountPrivacy(ctx, &store.SessionUser{User: env.userA}, inboxDevA, "", "last_seen", "none")
+	require.NoError(t, err)
+	require.Equal(t, "none", changed.LastSeen)
+	_, err = svc.ChangeAccountPrivacy(ctx, &store.SessionUser{User: env.userA}, inboxDevA, "", "last_seen", "known")
+	require.Error(t, err)
+	lid, err := svc.LookupAccountLID(ctx, &store.SessionUser{User: env.userA}, inboxDevA, "", "3333333333")
+	require.NoError(t, err)
+	require.Equal(t, "123456789012345@lid", lid.LID)
+	require.Equal(t, "3333333333@s.whatsapp.net", lid.PN)
+
 	// Cross-tenant device → 404 on every misc route.
 	_, err = svc.AccountPrivacy(env.ctxB, &store.SessionUser{User: env.userB}, inboxDevA, "")
 	require.ErrorIs(t, err, store.ErrNotFound)
@@ -318,6 +353,10 @@ func TestMiscUnavailableWhenNotWired(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrUnavailable)
 	_, err = svc.LookupBusinessProfile(ctx, actor, inboxDevA, "", "3333333333")
 	require.ErrorIs(t, err, service.ErrUnavailable)
+	_, err = svc.ChangeAccountPrivacy(ctx, actor, inboxDevA, "", "online", "all")
+	require.ErrorIs(t, err, service.ErrUnavailable)
+	_, err = svc.LookupAccountLID(ctx, actor, inboxDevA, "", "3333333333")
+	require.ErrorIs(t, err, service.ErrUnavailable)
 }
 
 func TestMiscStatusesEmbedded(t *testing.T) {
@@ -378,7 +417,22 @@ func TestMiscRemote(t *testing.T) {
 		})
 	})
 	privacyNotReady := false
+	var privacyBody map[string]any
+	mux.HandleFunc("/user/lid", func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "remote-1", r.Header.Get("X-Device-Id"))
+		require.Equal(t, "3333333333@s.whatsapp.net", r.URL.Query().Get("phone"))
+		writeGowaEnvelope(w, map[string]any{"lid": "123456789012345@lid", "pn": "3333333333@s.whatsapp.net"})
+	})
 	mux.HandleFunc("/user/my/privacy", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			require.Equal(t, "remote-1", r.Header.Get("X-Device-Id"))
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&privacyBody))
+			writeGowaEnvelope(w, map[string]any{
+				"group_add": "all", "last_seen": "none", "status": "contacts",
+				"profile": "all", "read_receipts": "none", "online": "match_last_seen",
+			})
+			return
+		}
 		require.Equal(t, "remote-1", r.Header.Get("X-Device-Id"))
 		if privacyNotReady {
 			// A remote GOWA answers an unlinked slot with its own
@@ -459,6 +513,14 @@ func TestMiscRemote(t *testing.T) {
 	_, err = svc.AccountPrivacy(ctx, &store.SessionUser{User: env.userA}, dev, conn.ID)
 	require.ErrorIs(t, err, service.ErrDeviceNotReady)
 	privacyNotReady = false
+
+	changed, err := svc.ChangeAccountPrivacy(ctx, &store.SessionUser{User: env.userA}, dev, conn.ID, "online", "match_last_seen")
+	require.NoError(t, err)
+	require.Equal(t, "match_last_seen", changed.Online)
+	require.Equal(t, map[string]any{"setting": "online", "value": "match_last_seen"}, privacyBody)
+	lid, err := svc.LookupAccountLID(ctx, &store.SessionUser{User: env.userA}, dev, conn.ID, "3333333333")
+	require.NoError(t, err)
+	require.Equal(t, "123456789012345@lid", lid.LID)
 
 	list, err := svc.ListNewsletters(ctx, &store.SessionUser{}, dev, conn.ID)
 	require.NoError(t, err)

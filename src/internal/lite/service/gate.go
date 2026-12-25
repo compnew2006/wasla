@@ -235,6 +235,8 @@ var routeGateTable = []RouteGate{
 	// misc.go
 	{Method: "GET", Pattern: "/api/misc/statuses", Kind: GatePermission, Keys: []string{"misc:status.read"}},
 	{Method: "GET", Pattern: "/api/devices/:deviceId/user/privacy", Kind: GatePermission, Keys: []string{"accounts:read"}},
+	{Method: "POST", Pattern: "/api/devices/:deviceId/user/privacy", Kind: GatePermission, Keys: []string{"accounts:privacy"}},
+	{Method: "GET", Pattern: "/api/devices/:deviceId/user/lid", Kind: GatePermission, Keys: []string{"accounts:read"}},
 	{Method: "GET", Pattern: "/api/devices/:deviceId/user/contacts", Kind: GatePermission, Keys: []string{"accounts:read"}},
 	{Method: "POST", Pattern: "/api/devices/:deviceId/user/pushname", Kind: GatePermission, Keys: []string{"accounts:write"}},
 	{Method: "POST", Pattern: "/api/devices/:deviceId/user/about", Kind: GatePermission, Keys: []string{"accounts:write"}},

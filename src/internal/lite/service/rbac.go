@@ -240,6 +240,7 @@ var permissionGroups = []PermissionGroup{
 		{Key: "accounts:read", Resource: "accounts", Action: "read"},
 		{Key: "accounts:write", Resource: "accounts", Action: "write"},
 		{Key: "accounts:assign", Resource: "accounts", Action: "assign"},
+		{Key: "accounts:privacy", Resource: "accounts", Action: "privacy"},
 	}},
 	{Resource: "misc", Permissions: []PermissionDefinition{
 		{Key: "misc:status.read", Resource: "misc", Action: "status.read"},

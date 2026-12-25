@@ -529,7 +529,7 @@ func TestDeviceHTTPRemoteDevicesEndToEnd(t *testing.T) {
 
 	// Super-admin status read is 403 at the gate (R20 — fix round 1,
 	// I1): the platform super-admin holds no tenant permissions, even
-	// though its session carries all 32 keys.
+	// though its session carries all 33 keys.
 	status, body, _ = doReq(t, app, "GET", "/api/devices/"+jid+"/status", nil, superToken)
 	require.Equal(t, http.StatusForbidden, status, "body: %v", body)
 

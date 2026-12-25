@@ -23,6 +23,7 @@ func RegisterMiscRoutes(r fiber.Router, svc *service.MiscService) {
 	callsReject := service.RequirePermission("misc", "calls.reject")
 	accountsRead := service.RequirePermission("accounts", "read")
 	accountsWrite := service.RequirePermission("accounts", "write")
+	accountsPrivacy := service.RequirePermission("accounts", "privacy")
 
 	r.Get("/misc/statuses", statusRead, func(c fiber.Ctx) error {
 		res, err := svc.ListStatuses(c.Context(), service.SessionUserFromLocals(c),
@@ -40,6 +41,37 @@ func RegisterMiscRoutes(r fiber.Router, svc *service.MiscService) {
 		res, err := svc.AccountPrivacy(c.Context(),
 			service.SessionUserFromLocals(c),
 			decodedParam(c, "deviceId"), requestConnectionID(c))
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "ok", "results": res})
+	})
+
+	r.Post("/devices/:deviceId/user/privacy", accountsPrivacy, func(c fiber.Ctx) error {
+		var body struct {
+			Setting any `json:"setting"`
+			Value   any `json:"value"`
+		}
+		if len(c.Body()) > 0 {
+			if err := json.Unmarshal(c.Body(), &body); err != nil {
+				return writeError(c, &service.ValidationError{Msg: "invalid JSON body"})
+			}
+		}
+		setting, _ := body.Setting.(string)
+		value, _ := body.Value.(string)
+		res, err := svc.ChangeAccountPrivacy(service.WithAcceptLanguage(c.Context(), c.Get("Accept-Language")),
+			service.SessionUserFromLocals(c),
+			decodedParam(c, "deviceId"), requestConnectionID(c), setting, value)
+		if err != nil {
+			return writeError(c, err)
+		}
+		return c.JSON(fiber.Map{"code": "SUCCESS", "message": "تم تحديث إعدادات الخصوصية", "results": res})
+	})
+
+	r.Get("/devices/:deviceId/user/lid", accountsRead, func(c fiber.Ctx) error {
+		res, err := svc.LookupAccountLID(service.WithAcceptLanguage(c.Context(), c.Get("Accept-Language")),
+			service.SessionUserFromLocals(c),
+			decodedParam(c, "deviceId"), requestConnectionID(c), c.Query("phone"))
 		if err != nil {
 			return writeError(c, err)
 		}

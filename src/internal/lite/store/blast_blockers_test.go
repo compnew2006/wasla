@@ -80,7 +80,7 @@ func TestBlastUpgradeV20ToV24PreservesDataAndStripsBlastKeys(t *testing.T) {
 		require.NoError(t, err)
 		version, err = st.SchemaVersion(ctx)
 		require.NoError(t, err)
-		require.Equal(t, 30, version)
+		require.Equal(t, 31, version)
 		gotPlan, err := st.GetPlan(ctx, plan.ID)
 		require.NoError(t, err)
 		require.False(t, gotPlan.BlastEnabled, "blast must stay closed after upgrade")

@@ -1668,6 +1668,19 @@ SELECT role_id, 'chats:create' FROM role_permissions
 WHERE permission_key = 'chats:write';
 `,
 	},
+	{
+		version: 31,
+		name:    "031_accounts_privacy_permission",
+		sql: `
+-- accounts:privacy (owner order 2026-12-25): changing WhatsApp
+-- privacy is sensitive and explicit. Only the seeded tenant-admin
+-- system role receives it; manager/agent/custom roles that already
+-- hold accounts:write do NOT gain it implicitly. An admin may grant
+-- it deliberately through a custom role afterwards.
+INSERT OR IGNORE INTO role_permissions (role_id, permission_key)
+SELECT id, 'accounts:privacy' FROM roles WHERE slug = 'admin';
+`,
+	},
 }
 
 // MigrationBackupHook, when set, runs once before the first pending

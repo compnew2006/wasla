@@ -57,7 +57,7 @@ func TestMigration030ChatsCreateGrantOnce(t *testing.T) {
 	admin, err := st.GetRoleBySlug(ctx, "admin")
 	require.NoError(t, err)
 	require.Equal(t, store.AllPermissionKeys, perms(admin.ID),
-		"admin holds exactly the 32-key catalog after migration 030")
+		"admin holds exactly the 33-key catalog after migrations 030+031")
 
 	// Deliberate removal afterwards sticks: reopening does not
 	// re-grant (the migration is stamped and runs once).

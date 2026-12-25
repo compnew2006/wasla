@@ -57,7 +57,7 @@ func TestBlastUpgradeV23ToV24PreservesData(t *testing.T) {
 		require.NoError(t, err)
 		version, err = st.SchemaVersion(ctx)
 		require.NoError(t, err)
-		require.Equal(t, 30, version)
+		require.Equal(t, 31, version)
 		got, err := st.GetBlastCampaign(ctx, tenant.ID, campaign.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Promo", got.Name)
