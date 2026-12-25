@@ -408,7 +408,7 @@ func (e *loadEnv) runMixedLoad() {
 	// Permission toggler: rename a sacrificial role repeatedly
 	// (name-only edits must not revoke sessions) while load runs.
 	lt0 := e.tenants[0]
-	role, err := e.st.CreateRole(context.Background(), lt0.ID, "mixed-toggle", "", "mixed-toggle", []string{"chats:read"}, false)
+	role, err := e.st.CreateRole(context.Background(), lt0.ID, "mixed-toggle"+e.cfg.MixedSuffix, "", "mixed-toggle"+e.cfg.MixedSuffix, []string{"chats:read"}, false)
 	require.NoError(e.t, err)
 	var toggleOK, toggleUnexpected atomic.Int64
 	wg.Add(1)
