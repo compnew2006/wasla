@@ -282,6 +282,10 @@ func (s *DeviceService) AdoptDevice(ctx context.Context, actor *store.SessionUse
 		return nil, false, err
 	}
 	if !already {
+		// Advisory fast-fail. NOT the enforcement: concurrent
+		// adoptions/creates each pass it, so the mapping below
+		// re-decides max_devices inside its BEGIN IMMEDIATE
+		// transaction (MapDeviceWithinQuota).
 		if err := s.tenants.CheckDeviceQuota(ctx, tenantID); err != nil {
 			return nil, false, err
 		}
@@ -355,8 +359,13 @@ func (s *DeviceService) AdoptDevice(ctx context.Context, actor *store.SessionUse
 		mapped = true
 	}
 	if !mapped {
-		if err := s.store.MapDevice(ctx, canonical, tenantID, alias); err != nil {
-			return nil, false, err
+		// New mapping (quota-charged, decided atomically in the
+		// store) or an alias update on the already-owned canonical
+		// row (never charged again) — MapDeviceWithinQuota tells
+		// the two apart under the write lock, including when a
+		// concurrent adoption mapped this device first.
+		if err := s.store.MapDeviceWithinQuota(ctx, tenantID, canonical, alias); err != nil {
+			return nil, false, mapQuotaErr(err)
 		}
 	}
 	// Cache the device on its connection (PR5, I2) so later

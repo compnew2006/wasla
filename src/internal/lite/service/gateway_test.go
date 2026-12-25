@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/service"
@@ -31,8 +32,11 @@ func TestMain(m *testing.M) {
 // app/info routes with GOWA envelopes and records the Authorization
 // header it saw, so the client tests can assert Basic Auth semantics.
 type mockGowaServer struct {
-	t        *testing.T
-	srv      *httptest.Server
+	t   *testing.T
+	srv *httptest.Server
+	// mu guards seenAuth/devices: quota-race tests hit the mock
+	// from concurrent goroutines.
+	mu       sync.Mutex
 	seenAuth []string
 	devices  []map[string]any
 	username string
@@ -52,11 +56,16 @@ func newMockGowaServer(t *testing.T) *mockGowaServer {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/devices", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
 		m.seenAuth = append(m.seenAuth, r.Header.Get("Authorization"))
-		writeGowaEnvelope(w, gowaDevicesPage(m.devices))
+		devices := m.devices
+		m.mu.Unlock()
+		writeGowaEnvelope(w, gowaDevicesPage(devices))
 	})
 	mux.HandleFunc("/app/info", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
 		m.seenAuth = append(m.seenAuth, r.Header.Get("Authorization"))
+		m.mu.Unlock()
 		writeGowaEnvelope(w, map[string]any{
 			"version": "1.0.0", "os": "linux", "base_path": "",
 			"max_file_size": 100, "max_video_size": 200, "max_image_size": 50,

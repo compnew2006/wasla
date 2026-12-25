@@ -34,6 +34,7 @@ type fakeDeviceUsecase struct {
 	loginCode    string
 	loginCodeErr error
 	reconnected  []string
+	addDelay     time.Duration // quota-race tests: widen check→create window
 }
 
 func newFakeDeviceUsecase() *fakeDeviceUsecase {
@@ -88,6 +89,9 @@ func (f *fakeDeviceUsecase) PasskeyConfirm(_ context.Context, _ string) error {
 }
 
 func (f *fakeDeviceUsecase) AddDevice(_ context.Context, req domainDevice.AddRequest) (*domainDevice.Device, error) {
+	if f.addDelay > 0 {
+		time.Sleep(f.addDelay)
+	}
 	deviceID := req.DeviceID
 	f.mu.Lock()
 	defer f.mu.Unlock()
