@@ -2839,3 +2839,26 @@ still owed on a paired device: privacy change, LID lookup,
 recording presence seen on a phone, circular video-note delivery,
 plus owner walkthrough (phone + desktop) before any
 production-ready claim.
+
+Million rerun completed 2026-12-25 (same isolated harness, Blast
+locked): 100 tenants / 10,000 users / 1,000,000 attempted in 10
+checkpointed 100k chunks against one DB, concurrency 32, 200
+chats/tenant, 2% fuzz, 1% duplicates. All 980,000 valid unique
+messages stored, zero loss in every chunk; aggregate message-phase
+rate 101.1 msg/s over 164.8 min (chunk rates 111.7 → 79.6 msg/s as
+the DB grew to ~1.18GB; chunk 3 rate includes dedup overlap after a
+cell restart at 53,766 dispatched — resume re-ran the chunk and
+accounting stayed exact: 53,078 already stored + 44,922 new =
+98,000). Permissions 29/29 + gate sweep zero violations; users load
+20,000 requests zero unexpected/leaks (822 req/s before messages,
+1,290 req/s at 900k stored). First mixed phase failed on a harness
+resume defect (connections pointed at the seeding process's dead
+fake-gateway port: sends 200 without caching, reads all failed;
+messages themselves exact) — fixed in PR #318 (repoint on reload) +
+PR #322 (mixed-toggle role unique per rerun); mixed rerun then exact:
+10,000 extra attempted, 9,800 valid + 4,417 sends stored, 29,930
+reads ok, zero leaks, loss/extra 0. Final verify: integrity ok, FK
+clean, 1,023,633 cached rows all distinct (million + mixed reruns),
+canary cross-tenant 0, reopen count unchanged, DB ~1.30GB, RSS
+~46MB. Local isolated evidence only — not production-ready; live
+WhatsApp/STOP/LID, owner walkthrough and Instinct retest still owed.
