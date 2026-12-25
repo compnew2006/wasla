@@ -394,7 +394,7 @@ func (e *loadEnv) runMixedLoad() {
 				seq++
 				st, _, _, err := e.do(http.MethodPost,
 					"/api/unified/chats/"+esc(lt.DeviceID)+"/"+esc(e.chatJID(ti, 0))+"/send?connection_id="+lt.ConnectionID,
-					jsonBytes(map[string]any{"message": "mixed reply", "idempotency_key": fmt.Sprintf("mixed-%s-%d-%d", e.cfg.Stage, ti, seq)}),
+					jsonBytes(map[string]any{"message": "mixed reply", "idempotency_key": fmt.Sprintf("mixed-%s%s-%d-%d", e.cfg.Stage, e.cfg.MixedSuffix, ti, seq)}),
 					lt.AdminToken, nil)
 				if err != nil || st != http.StatusOK {
 					sendUnexpected.Add(1)
@@ -429,7 +429,7 @@ func (e *loadEnv) runMixedLoad() {
 	}()
 
 	cpu0 := cpuSeconds()
-	run := e.runMessageBatch(extra, 0, "mixed-"+e.cfg.Stage, true)
+	run := e.runMessageBatch(extra, 0, "mixed-"+e.cfg.Stage+e.cfg.MixedSuffix, true)
 	stop.Store(true)
 	wg.Wait()
 	after := e.countRows("SELECT count(*) FROM cached_messages")
