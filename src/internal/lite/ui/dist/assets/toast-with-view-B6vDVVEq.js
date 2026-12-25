@@ -1,1 +1,0 @@
-import{i as e}from"./ui-vendor-CmJL-CNs.js";function t(t,n){(n.kind===`warning`?e.warning:n.kind===`info`?e.info:e.success)(t,{action:{label:n.label,onClick:()=>n.navigate(n.to)}})}export{t};
