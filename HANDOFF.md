@@ -2585,3 +2585,62 @@ and send/record (conservative over-count; disk expires by TTL).
 Live WhatsApp/STOP/LID, real gateway send, owner walkthrough, and
 Instinct retest remain owed. Blast remains locked/default-off.
 D30 clean: Go changes only under `src/internal/lite/*`.
+
+## 67. Load/permissions test + webhook-secret lookup fix (2026-12-25, owner order)
+
+Owner order 2026-12-25: isolated local load test with synthetic
+messages up to one million plus full user-permission testing at
+scale. No production, no real WhatsApp numbers/messages, no device
+pairing, Blast stayed locked, no deploy/release. Env-gated harness
+`TestWaslaLoadPermissionsHarness` (skips unless `WASLA_LOAD=1`) seeds
+synthetic tenants/users/roles/device grants through store APIs (one
+precomputed bcrypt hash; sampled real HTTP login measured separately),
+drives signed-webhook ingestion (HMAC → handler → EventIngest →
+SQLite → WS broadcast) against a fake loopback GOWA gateway, with 2%
+fuzz inputs and 1% duplicate redelivery. Whatsmeow/live WhatsApp and
+external network are bypassed; rates are this cell's, not a
+production promise.
+
+Permissions (every stage, incl. 100 tenants/10,000 users): catalog
+32 keys (admin 32 / manager 25 / agent 12), 29 representative
+allowed+denied cases all correct plus 3 conditional
+(`chats:create` write-only 403 `CHATS_CREATE_FORBIDDEN`,
+write+create 200; `chats:view_all`; `chats:revoke_own` = device-sent
+semantics, Lite parity — per-agent tightening remains an owner
+decision), gate sweep over all 199 declared routes zero violations,
+cross-tenant 404 with no canary leak, ungranted-device 403, Blast
+403 for non-super-admin with gate locked, privilege-escalation and
+mass-assignment refused, role-revoke/deactivation kills sessions
+(401), user/device quota and last-admin concurrency probes exact,
+real WebSocket ticket reuse/garbage 401 and tenant-isolated
+broadcast. Zero forbidden operations succeeded, zero cross-tenant/
+account leakage in every completed phase.
+
+Load: 10 tenants/100 users/10k messages 335.3 msg/s, 9,800/9,800
+stored, mixed phase exact; 50/1,000/100k messages 105.2 msg/s,
+98,000/98,000 stored, zero loss (external SIGTERM during its mixed
+phase; integrity ok, FK clean, 104,093 cached rows all distinct).
+100 tenants/10,000 users seeded in 34.5s, users load 20,000
+requests at 757.7 req/s zero unexpected/leaks; message stage reached
+528,608/1,000,000 attempted before a second external cell-restart
+SIGTERM (~97 min, ~90–105 msg/s, DB 602MB, RSS 59MB); after the
+kill integrity ok, FK clean, 518,090 cached rows all distinct. The
+million-message stage and its mixed phase did NOT complete — both
+stops were cell restarts, not permission breaches, corruption, or
+explained loss. Re-running to a full million needs a faster disk or
+a more stable environment; owner decision.
+
+Bottleneck: single Lite SQLite connection + one transaction per
+message on this cell's slow shared disk — same 50-tenant/10k load
+ran 178 msg/s on cell disk vs ~1,993 msg/s on tmpfs;
+`synchronous=NORMAL` and 64MB page cache experiments changed
+nothing (175–180 msg/s) and were not adopted (NORMAL is a durability
+tradeoff, owner decision). One real defect found and fixed:
+`WebhookSecretForConnection` scanned every tenant's gateway
+connections on every delivery; by-id store lookups
+(`GetGatewayConnectionByID`, `FirstEnabledGatewayConnection`,
+tenant-guard allowlisted) now serve webhook/super-admin paths.
+Rate on this disk unchanged (178.1 → 178.2 msg/s); the O(tenants)
+term is removed. D30 clean: Go changes only under
+`src/internal/lite/*`. Instinct retest owed (WakilMesh queue);
+Blast remains locked/default-off.
