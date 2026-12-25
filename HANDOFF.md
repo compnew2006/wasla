@@ -2815,3 +2815,27 @@ account tools); UI/pin follows.
   docs. Blast locked/default-off. No deploy/release/real numbers;
   live recording presence and video-note delivery on a paired
   device still owed.
+
+## 72. Lite UI pin c5eeb50 — new GOWA features UI (2026-12-25, owner order)
+
+Gowa-Lite PR #65 (merge c5eeb50) builds the UI half of §70/§71:
+privacy settings with translated values and edit controls only for
+`accounts:privacy` holders, a fifth account-lookup mode resolving
+LID/PN with copy actions, a composer microphone toggling recording
+presence only (explicit no-audio banner, auto-stop on
+send/cancel/Escape/chat change/readiness loss/unmount), and a
+round-video-note toggle for video attachments (caption cleared and
+locked, scheduling disabled, press-key identity distinct from a
+plain video). Full AR/EN i18n; lint clean, npm test 1414/1414
+(13 new tests), build entry index-CXcCby_R.js.
+
+Pinned by official rebuild from a clean clone at Lite@c5eeb50;
+rebuild --check and check-lite-pin.sh OK; vendored bundle carries
+`accounts:privacy`. Smoke on loopback with a fresh data dir:
+`/health` OK and `/` 200 serving index-CXcCby_R.js, no pairing.
+D30 clean (vendored dist + pin spots + docs), Blast
+locked/default-off, no deploy/release/real numbers. Live checks
+still owed on a paired device: privacy change, LID lookup,
+recording presence seen on a phone, circular video-note delivery,
+plus owner walkthrough (phone + desktop) before any
+production-ready claim.
