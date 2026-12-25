@@ -2538,3 +2538,50 @@ locked/default-off. No live deploy, no release, no WhatsApp pairing
 — those remain the owner's separate decisions, and the owner
 walkthrough of the new pricing section is still owed before any
 production claim.
+
+## 66. STOP/opt-in fuzz pilot + atomic quota boundaries (2026-12-25, owner order)
+
+Owner order 2026-12-25: «باستخدام fuzzing نفذ pilot STOP/opt-in و
+صلّح سباقات الحدود ونعمل property tests وانسي Dafny». Dafny was
+explicitly rejected: no model, files, dependency, or generated code.
+No live deploy, release, Blast activation, or real WhatsApp sending.
+
+STOP/opt-in (PR #312, merge 17c6300f): new pure decision package
+`src/internal/lite/blaststop` is the single core for suppression,
+strictly-newer proven-identity consent lifting, latest-STOP merge,
+and non-narrowing scope merge. Store/service classify identity and
+delegate the decision; SQL scope merges remain atomic and are
+conformance-tested against the core. Native Go fuzzing ran 120s /
+1,984,017 executions with 22 seed cases, 32 new interesting inputs,
+and zero failures. Deterministic property tests cover 4,000
+STOP/opt-in/scope sequences and 3,000 identity-link graphs; SQLite
+conformance covers 64 recipient cases and 36 scope pairs across four
+merge paths. No production bug in the STOP rule was found.
+
+Quota races (PR #313, merge e9dc282d): concurrency tests first
+reproduced check-then-act over-admission, then boundaries were made
+atomic. User creation rechecks max_users inside BEGIN IMMEDIATE with
+bcrypt before the transaction; last-admin, last-super-admin, and
+bootstrap checks run under the write lock; device create/adopt map
+within quota atomically (external losers rolled back); storage is
+reserved before send and refunded only on definite failure; disk
+downloads use an in-process per-tenant declared-bytes reservation
+with 15-minute TTL because the external download hook has no token.
+Before/after evidence includes 16/16 user creations admitted at
+max_users=2 becoming exactly 1 additional user, concurrent last-admin
+removals leaving 0 admins becoming exactly one winner, and 8/8
+device/storage/disk over-admissions becoming 1. Pure quota decisions
+are shared and overflow-safe; deterministic property tests run
+20,000 cases each for count/bytes/saturating-add against a big.Int
+oracle, plus Blast cap properties. Local quota fuzzing passed
+54,462 + 42,113 + 42,151 executions. Semantics unchanged: zero is
+unlimited for ordinary plans, zero forbids Blast, and no plan denies.
+
+Limits: disk reservation is single-process and declared-size based;
+unknown/zero sizes do not reserve, actual oversize is accounted at
+record time, and another process on the same DB is not coordinated.
+Storage/disk charges can remain after a crash between reservation
+and send/record (conservative over-count; disk expires by TTL).
+Live WhatsApp/STOP/LID, real gateway send, owner walkthrough, and
+Instinct retest remain owed. Blast remains locked/default-off.
+D30 clean: Go changes only under `src/internal/lite/*`.
