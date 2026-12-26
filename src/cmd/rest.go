@@ -29,6 +29,7 @@ import (
 	liteui "github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/ui"
 	litews "github.com/aldinokemal/go-whatsapp-web-multidevice/internal/lite/ws"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
+	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/deviceapi"
 	uimcp "github.com/aldinokemal/go-whatsapp-web-multidevice/ui/mcp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/ui/rest/helpers"
@@ -287,15 +288,31 @@ func buildApp(ctx context.Context, svc services, optFns ...func(*buildOptions)) 
 	if err != nil {
 		return nil, err
 	}
+	keys := deviceapi.New(svc.repo, dm)
+	keyAdmin := basicAuthComplete(config.AppBasicAuthCredential) && config.AppStaticsRequireAuth
+	// F-1 seam: Device API keys are part of the GOWA operator surface.
+	// With Lite on and the surface off they stay unmounted and must not
+	// block boot (keys may exist in the DB from an earlier operator-mode
+	// run); Lite session bearers never pass through keys.Authenticate,
+	// which would hand them to Basic Auth and reject them.
+	if gowaSurface && svc.repo != nil {
+		active, err := svc.repo.HasDeviceAPIKeys(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("check device API keys: %w", err)
+		}
+		if active && !keyAdmin {
+			return nil, errors.New("device API keys require complete APP_BASIC_AUTH credentials and APP_STATICS_REQUIRE_AUTH=true")
+		}
+	}
+	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if gowaSurface {
 		if config.AppStaticsRequireAuth {
-			app.Use(storedStaticPrefix(), newBasicAuthMiddleware(accounts))
+			app.Use(config.StaticPrefix(), keys.Authenticate(newBasicAuthMiddleware(accounts)), deviceapi.AuthorizeStatic)
 		}
 		registerStoredStatic(app)
 	}
 
 	app.Use(middleware.Recovery())
-	app.Use(middleware.RequestTimeout(middleware.DefaultRequestTimeout))
 	if config.AppDebug {
 		app.Use(logger.New())
 	}
@@ -344,7 +361,7 @@ func buildApp(ctx context.Context, svc services, optFns ...func(*buildOptions)) 
 	// existing grants are reconciled and MCP is mounted in its historical location below.
 	oauthMounted := false
 	if gowaSurface {
-		oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts)
+		oauthServer, err := registerMcpOAuth(app, dm, svc.Deps, accounts, keys)
 		if err != nil {
 			return nil, fmt.Errorf("initialize MCP OAuth: %w", err)
 		}
@@ -354,9 +371,14 @@ func buildApp(ctx context.Context, svc services, optFns ...func(*buildOptions)) 
 		}
 	}
 
-	if gowaSurface && len(accounts) > 0 {
-		app.Use(middleware.WebsocketQueryAuth())
-		app.Use(newBasicAuthMiddleware(accounts))
+	if gowaSurface {
+		var basic fiber.Handler
+		if len(accounts) > 0 {
+			app.Use(middleware.WebsocketQueryAuth())
+			basic = newBasicAuthMiddleware(accounts)
+		}
+		app.Use(keys.Authenticate(basic))
+		app.Use(deviceapi.AuthorizeRoute)
 	}
 
 	// State-changing browser requests must come from a trusted origin. Routes
@@ -375,6 +397,7 @@ func buildApp(ctx context.Context, svc services, optFns ...func(*buildOptions)) 
 	// Device management routes (no device_id required)
 	if gowaSurface {
 		rest.InitRestDevice(apiGroup, svc.Device)
+		rest.InitRestDeviceAPI(apiGroup, keys, keyAdmin)
 	}
 
 	// App info (version, limits) for standalone UIs; no device required

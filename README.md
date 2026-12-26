@@ -913,6 +913,27 @@ where noted:
   - Business-hours reads fixed to minutes after midnight;
     `/app/info` additively reports `privacy_update` and
     `video_note`.
+- Upstream post-v10.9.0 commits (merged 2026-12-26, upstream
+  `ad0514f6`): no breaking flag/env/API removal found in this wave.
+  - **Scoped Device API keys** (`gowa_dev_…`, REST/WebSocket/MCP):
+    a global admin can issue/rotate/revoke one key per device slot
+    with action scopes; once a key is active on a slot, Basic Auth
+    and existing OAuth grants no longer bypass it, and QR/media
+    download links are signed per device. Issuing keys requires
+    complete `APP_BASIC_AUTH` credentials plus
+    `APP_STATICS_REQUIRE_AUTH=true`. GOWA operator surface only —
+    with Lite on and the surface off (the default) keys stay
+    unmounted and Lite sessions are unaffected.
+  - **Calls:** direct-call reliability fixes; `GET
+    /call/status?details=true` additively reports end reason/code
+    and media counters (default response unchanged); call webhook
+    events additively carry the reject reason and acting device.
+    Lite still has no call UI.
+  - **Performance:** prepared chat/message writes, five unused
+    storage indexes dropped (migration runs on upgrade — back up
+    `storages/` first as usual), message-by-ID and chat-page
+    lookups, thumbnail/media sizing, webhook connection reuse,
+    Chatwoot attachment staging on disk, Docker cross-compile.
 
 ## Data and backups
 

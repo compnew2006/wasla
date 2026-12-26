@@ -1,13 +1,15 @@
 package config
 
 import (
+	"path"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 )
 
 var (
-	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.9.0+ (5398a663)
+	AppVersion             = "v0.0.4" // Wasla release version; upstream engine is v10.9.0+ (ad0514f6)
 	AppPort                = "3000"
 	AppHost                = "0.0.0.0"
 	AppDebug               = false
@@ -227,4 +229,9 @@ func MediaUploadLimit(field string) int64 {
 	default:
 		return 0
 	}
+}
+
+// StaticPrefix is shared by file URL generation, authorization and serving.
+func StaticPrefix() string {
+	return path.Join("/", strings.TrimSpace(AppBasePath), "statics")
 }
