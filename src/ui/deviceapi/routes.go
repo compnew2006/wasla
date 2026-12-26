@@ -15,6 +15,7 @@ import (
 // Only MCP delegates the entire scope check to its per-tool middleware.
 var routeScopes = map[string][]string{
 	"GET /":                            nil,
+	"GET /gowa":                        nil, // Wasla: gowa-ui dashboard mount (F-1 seam)
 	"GET /app/info":                    nil,
 	"GET /app/metrics":                 nil,
 	"GET /metrics":                     nil,

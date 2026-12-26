@@ -2862,3 +2862,71 @@ clean, 1,023,633 cached rows all distinct (million + mixed reruns),
 canary cross-tenant 0, reopen count unchanged, DB ~1.30GB, RSS
 ~46MB. Local isolated evidence only — not production-ready; live
 WhatsApp/STOP/LID, owner walkthrough and Instinct retest still owed.
+
+## 73. Upstream merge post-v10.9.0 — daily check (2026-12-26, owner order)
+
+Daily upstream check (owner order 2026-12-24 02:21 Cairo: check both
+source projects daily, PR + merge, never publish). GOWA upstream had
+23 new commits `5398a663` (post-v10.9.0, PR #317) → `ad0514f6`:
+scoped Device API keys for REST/WebSocket/MCP (#1128), direct-call
+reliability + end-reason details (#1107), storage/send/webhook/
+Chatwoot performance (#1112–#1125, incl. five unused indexes dropped
+by migration and prepared chat/message writes), Docker cross-compile
+(#1126), test/CI hardening (#1108/#1109/#1127), README/docs (Labs,
+calls, sponsors).
+
+Merge conflicts (3): `README.md` (Wasla product README kept,
+post-v10.9.0 notes added; upstream sponsor/GOWA Labs blocks and the
+`gallery/capyshield.png` sponsor asset not adopted),
+`src/cmd/cli_test.go` (upstream `GORACE=atexit_sleep_ms=0` and the
+Wasla `GOCOVERDIR` forwarding both kept), and `src/cmd/rest.go` —
+the Device API key surface is GOWA operator surface, so the key
+boot-check, statics key auth, OAuth key wiring, the global
+`keys.Authenticate`/`AuthorizeRoute` mount and `InitRestDeviceAPI`
+all stay behind the F-1 `gowaSurface` gate. Mounting
+`keys.Authenticate(basic)` unconditionally (upstream shape) would
+hand Lite session bearers to Basic Auth and reject them; with Lite
+on and the surface off (default) keys stay unmounted and cannot
+block boot even if key rows exist from an earlier operator-mode run.
+One documented adaptation beyond conflict resolution:
+`GET /gowa` classified `nil` in `src/ui/deviceapi/routes.go` (the
+Wasla gowa-ui dashboard mount; device keys denied there, same as
+upstream `GET /`), required by upstream's
+`TestEveryRouteHasADeviceAPIPolicy` coverage test. Lite tree: 0
+files changed by the merge itself. AppVersion stays Wasla `v0.0.4`,
+comment engine v10.9.0+ `ad0514f6`. Licence split and empty
+AppBasePath (L-21) unchanged; raw-webhook source block intact.
+
+Classification: **no breaking flag/env/API removal found** in this
+wave. Behaviour changes only when an operator issues a Device API
+key (operator surface): Basic Auth and existing OAuth grants no
+longer bypass a protected slot, QR/media download links are signed
+per device, and issuing keys requires complete `APP_BASIC_AUTH`
+plus `APP_STATICS_REQUIRE_AUTH=true`. Call end-reason details are
+opt-in (`?details=true`, default response unchanged); call webhook
+events additively carry reject reason + acting device. Chatstorage
+schema reaches v70 (index drops) — back up `storages/` before
+upgrading as usual. Lite has no Device API key UI and no call UI;
+whether to surface either is an owner product decision, not built
+here.
+
+gowa-ui: 2 new commits since §61 (`2bee8122` → `52770afc`): a CI
+release gate and round video notes from the video form (#53). Round
+video notes already exist in Lite end to end (§71 backend, §72 UI),
+so nothing was built and nothing copied (no licence file). The §61
+owner decisions (WhatsApp labels sync, mute sync, Chatwoot Lite UI)
+remain open with their recommendations.
+
+Gates: local `go build`/`go vet` OK; local `go test ./...` 33
+packages ok, `cmd` failed only `TestEveryRouteHasADeviceAPIPolicy`
+(the `/gowa` classification above, fixed and re-run green), and
+`usecase` showed only the known pre-existing env failure
+`TestStickerGIFConversionFailureCleansUp` (§64). rebuild `--check`
++ `check-lite-pin.sh` OK from a clean pinned Lite clone (`c5eeb50`);
+smoke `/` + `/health` 200 on loopback, no pairing. CI on the PR
+head is the authoritative full-suite result.
+
+No deploy/release/real numbers. Live checks owed before any
+production claim: Device API key issue/use/revoke and signed media
+links in operator mode, call end-reason details on a paired device,
+and the v70 index-drop migration on a copy of real `storages/`.
