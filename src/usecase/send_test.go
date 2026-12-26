@@ -68,6 +68,19 @@ func TestPrepareImageUploadAppliesEXIFOrientationForHD(t *testing.T) {
 	assert.Equal(t, 2, got.Bounds().Dy())
 }
 
+func TestPrepareImageUploadReturnsResizedThumbnailSource(t *testing.T) {
+	var data bytes.Buffer
+	require.NoError(t, jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1200, 800)), nil))
+	sent, source, err := prepareImageUpload(data.Bytes(), true, false)
+	require.NoError(t, err)
+	require.Equal(t, image.Pt(compressedImageMaxEdge, compressedImageMaxEdge*2/3), source.Bounds().Size())
+	msg, err := imageMessageForUpload(sent, source)
+	require.NoError(t, err)
+	thumb, err := jpeg.DecodeConfig(bytes.NewReader(msg.JPEGThumbnail))
+	require.NoError(t, err)
+	require.Equal(t, utils.ThumbnailMaxWidth, thumb.Width)
+}
+
 func TestPrepareVideoCleansUpPrivateUploadOnFailure(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("TMPDIR", directory)
@@ -314,6 +327,7 @@ func TestVideoThumbnailFFmpegArgsFitInsideBox(t *testing.T) {
 	assert.NotContains(t, args, "scale=100:-1")
 	joined := strings.Join(args, " ")
 	assert.NotContains(t, joined, "100:0")
+	assert.Contains(t, joined, "-threads 1 -i clip.mp4", "the limit must reach the decoder")
 }
 
 func TestBuildHDVideoFFmpegArgsUses1280BoundingBoxWithoutUpscaling(t *testing.T) {
